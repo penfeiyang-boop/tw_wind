@@ -1,0 +1,281 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// TLV 数据标签类型常量定义
+const (
+	TagShort1 = 1 // 16位有符号大端整数
+	TagByte   = 2 // 8位有符号整数
+	TagShort2 = 3 // 16位有符号大端整数
+	TagInt1   = 4 // 32位有符号大端整数
+	TagInt2   = 5 // 32位有符号大端整数
+	TagString = 6 // 变长字符串，前2字节表示大端长度
+	TagRaw    = 7 // 原始字节数组，前2字节表示大端长度
+)
+
+// 通用协议操作码定义
+const (
+	OpLoginGateway    = 1052 // 登录响应及向游戏长连接服务器转跳
+	OpServerList      = 1073 // 服务器分区列表推送
+	OpClientLogin     = 1090 // 客户端标准账号密码登录请求
+	OpQueryLogin      = 1067 // 客户端次级登录或凭据校验请求
+	OpCreateCharacter = 1001 // 客户端请求创建新角色
+	OpMovement        = 1005 // 角色大地图行走与坐标同步
+	OpPlayerBaseData  = 1006 // 角色基础核心数据与生命能量下发
+	OpSelectCharacter = 1081 // 选定角色并请求踏入游戏世界
+	OpCharacterList   = 1080 // 推送账号名下已有角色列表
+	OpOpenCreationUI  = 1082 // 引导客户端打开创角初始界面
+	OpMapInfo         = 1110 // 下发所在地图场景编号与地界名称
+	OpAllocatePoints  = 1128 // 角色分配自由潜能点
+	OpHeartbeat       = 1074 // 网络心跳对时保活
+	OpSystemNotice    = 1044 // 顶部或浮屏系统公告通知
+)
+
+// Element 单个 TLV 数据单元，封装标签类型与真实数值
+type Element struct {
+	Tag   byte // 标签类型（TagByte, TagShort2, TagInt1, TagString 等）
+	Value any  // 具体数值（int8, int16, int32, string, []byte）
+}
+
+// Packet 天问标准二进制网络封包实体，包含操作码与顺序 TLV 属性流
+type Packet struct {
+	OpCode   uint16    // 协议操作码
+	Elements []Element // 属性元素列表
+}
+
+// NewPacket 构建指定操作码的初始空封包
+func NewPacket(opCode uint16) *Packet {
+	return &Packet{
+		OpCode:   opCode,
+		Elements: make([]Element, 0),
+	}
+}
+
+// AddByte 向封包追加 8 位有符号单字节数值
+func (p *Packet) AddByte(v int8) *Packet {
+	p.Elements = append(p.Elements, Element{Tag: TagByte, Value: v})
+	return p
+}
+
+// AddShort 向封包追加 16 位有符号大端整数
+func (p *Packet) AddShort(v int16) *Packet {
+	p.Elements = append(p.Elements, Element{Tag: TagShort2, Value: v})
+	return p
+}
+
+// AddInt 向封包追加 32 位有符号大端整数
+func (p *Packet) AddInt(v int32) *Packet {
+	p.Elements = append(p.Elements, Element{Tag: TagInt1, Value: v})
+	return p
+}
+
+// AddString 向封包追加 UTF-8 编码的变长字符串
+func (p *Packet) AddString(v string) *Packet {
+	p.Elements = append(p.Elements, Element{Tag: TagString, Value: v})
+	return p
+}
+
+// AddBytes 向封包追加变长二进制字节切片
+func (p *Packet) AddBytes(v []byte) *Packet {
+	p.Elements = append(p.Elements, Element{Tag: TagRaw, Value: v})
+	return p
+}
+
+// GetByte 获取指定索引处的单字节数值
+func (p *Packet) GetByte(index int) (int8, bool) {
+	if index < 0 || index >= len(p.Elements) {
+		return 0, false
+	}
+	v, ok := p.Elements[index].Value.(int8)
+	return v, ok
+}
+
+// GetShort 获取指定索引处的 16 位整数值
+func (p *Packet) GetShort(index int) (int16, bool) {
+	if index < 0 || index >= len(p.Elements) {
+		return 0, false
+	}
+	v, ok := p.Elements[index].Value.(int16)
+	return v, ok
+}
+
+// GetInt 获取指定索引处的 32 位整数值
+func (p *Packet) GetInt(index int) (int32, bool) {
+	if index < 0 || index >= len(p.Elements) {
+		return 0, false
+	}
+	v, ok := p.Elements[index].Value.(int32)
+	return v, ok
+}
+
+// GetString 获取指定索引处的字符串值
+func (p *Packet) GetString(index int) (string, bool) {
+	if index < 0 || index >= len(p.Elements) {
+		return "", false
+	}
+	v, ok := p.Elements[index].Value.(string)
+	return v, ok
+}
+
+// GetBytes 获取指定索引处的二进制切片值
+func (p *Packet) GetBytes(index int) ([]byte, bool) {
+	if index < 0 || index >= len(p.Elements) {
+		return nil, false
+	}
+	v, ok := p.Elements[index].Value.([]byte)
+	return v, ok
+}
+
+// Encode 将整个封包转化为符合天问官方规范的二进制字节流
+func (p *Packet) Encode() ([]byte, error) {
+	buf := new(bytes.Buffer)
+	if err := binary.Write(buf, binary.BigEndian, p.OpCode); err != nil {
+		return nil, err
+	}
+	for _, el := range p.Elements {
+		if err := binary.Write(buf, binary.BigEndian, el.Tag); err != nil {
+			return nil, err
+		}
+		switch v := el.Value.(type) {
+		case int8:
+			if err := binary.Write(buf, binary.BigEndian, v); err != nil {
+				return nil, err
+			}
+		case int16:
+			if err := binary.Write(buf, binary.BigEndian, v); err != nil {
+				return nil, err
+			}
+		case int32:
+			if err := binary.Write(buf, binary.BigEndian, v); err != nil {
+				return nil, err
+			}
+		case string:
+			b := []byte(v)
+			if err := binary.Write(buf, binary.BigEndian, uint16(len(b))); err != nil {
+				return nil, err
+			}
+			if _, err := buf.Write(b); err != nil {
+				return nil, err
+			}
+		case []byte:
+			if err := binary.Write(buf, binary.BigEndian, uint16(len(v))); err != nil {
+				return nil, err
+			}
+			if _, err := buf.Write(v); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("unsupported element type: %T", el.Value)
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+// ReadPacket 从数据流中按顺序读取并解析出单个完整的天问 TLV 封包
+func ReadPacket(reader io.Reader) (*Packet, error) {
+	var opCode uint16
+	if err := binary.Read(reader, binary.BigEndian, &opCode); err != nil {
+		return nil, err
+	}
+	p := NewPacket(opCode)
+	for {
+		var tag byte
+		err := binary.Read(reader, binary.BigEndian, &tag)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return p, err
+		}
+		switch tag {
+		case TagShort1, TagShort2:
+			var val int16
+			if err := binary.Read(reader, binary.BigEndian, &val); err != nil {
+				return p, err
+			}
+			p.Elements = append(p.Elements, Element{Tag: tag, Value: val})
+		case TagByte:
+			var val int8
+			if err := binary.Read(reader, binary.BigEndian, &val); err != nil {
+				return p, err
+			}
+			p.Elements = append(p.Elements, Element{Tag: tag, Value: val})
+		case TagInt1, TagInt2:
+			var val int32
+			if err := binary.Read(reader, binary.BigEndian, &val); err != nil {
+				return p, err
+			}
+			p.Elements = append(p.Elements, Element{Tag: tag, Value: val})
+		case TagString:
+			var length uint16
+			if err := binary.Read(reader, binary.BigEndian, &length); err != nil {
+				return p, err
+			}
+			buf := make([]byte, length)
+			if _, err := io.ReadFull(reader, buf); err != nil {
+				return p, err
+			}
+			p.Elements = append(p.Elements, Element{Tag: tag, Value: string(buf)})
+		case TagRaw:
+			var length uint16
+			if err := binary.Read(reader, binary.BigEndian, &length); err != nil {
+				return p, err
+			}
+			buf := make([]byte, length)
+			if _, err := io.ReadFull(reader, buf); err != nil {
+				return p, err
+			}
+			p.Elements = append(p.Elements, Element{Tag: tag, Value: buf})
+		default:
+			return p, errors.New("unknown tag type encountered")
+		}
+	}
+	return p, nil
+}
+
+// WritePacket 将封包序列化后直接写入指定输出流
+func WritePacket(writer io.Writer, pkt *Packet) error {
+	data, err := pkt.Encode()
+	if err != nil {
+		return err
+	}
+	_, err = writer.Write(data)
+	return err
+}
+
+// ReadFrame 从连接流中按天问 2 字节长度前缀规范读取并解析出单个完整封包
+func ReadFrame(reader io.Reader) (*Packet, error) {
+	var frameLen uint16
+	if err := binary.Read(reader, binary.BigEndian, &frameLen); err != nil {
+		return nil, err
+	}
+	if frameLen < 2 {
+		return nil, errors.New("frame length too short")
+	}
+	packetLen := frameLen - 2
+	data := make([]byte, packetLen)
+	if _, err := io.ReadFull(reader, data); err != nil {
+		return nil, err
+	}
+	return ReadPacket(bytes.NewReader(data))
+}
+
+// WriteFrame 将封包追加 2 字节大端总长度前缀后写入输出流，供 TCP 流式传输与子帧封包使用
+func WriteFrame(writer io.Writer, pkt *Packet) error {
+	data, err := pkt.Encode()
+	if err != nil {
+		return err
+	}
+	frameLen := uint16(2 + len(data))
+	if err := binary.Write(writer, binary.BigEndian, frameLen); err != nil {
+		return err
+	}
+	_, err = writer.Write(data)
+	return err
+}

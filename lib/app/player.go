@@ -1,0 +1,1462 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net"
+	"sync"
+)
+
+// 四大种族定义
+const (
+	RaceHuman   int8 = 1 // 人族：攻守兼备，体质与物防均衡
+	RaceDemon   int8 = 2 // 妖族：蛮力与强体，物理攻击与气血成长最高
+	RaceSea     int8 = 3 // 海族：厚甲坚韧，物理防御与法术防御成长最高
+	RaceFeather int8 = 4 // 羽族：身法飘逸，法术攻击与出手速度最高
+)
+
+// 八大门派定义
+const (
+	SectWushuang int8 = 1 // 无双：善使长枪，攻守兼备
+	SectYingwu   int8 = 2 // 影舞：善使双刃，迅捷暴击
+	SectBiyun    int8 = 3 // 碧云：善使灵弓，远程狙杀
+	SectShushan  int8 = 4 // 蜀山：善使飞剑，仙剑合一
+	SectKunlun   int8 = 5 // 昆仑：善使法杖，道法玄妙
+	SectPenglai  int8 = 6 // 蓬莱：善使灵环，治疗辅助
+	SectXinghun  int8 = 7 // 星魂：善使引魂幡，控场封印
+	SectTianxuan int8 = 8 // 天玄：善使短杖，阵法御敌
+)
+
+// RaceName 返回种族中文名称
+func RaceName(race int8) string {
+	switch race {
+	case RaceHuman:
+		return "人族"
+	case RaceDemon:
+		return "妖族"
+	case RaceSea:
+		return "海族"
+	case RaceFeather:
+		return "羽族"
+	default:
+		return "未知种族"
+	}
+}
+
+// SectName 返回门派中文名称
+func SectName(sect int8) string {
+	switch sect {
+	case SectWushuang:
+		return "无双"
+	case SectYingwu:
+		return "影舞"
+	case SectBiyun:
+		return "碧云"
+	case SectShushan:
+		return "蜀山"
+	case SectKunlun:
+		return "昆仑"
+	case SectPenglai:
+		return "蓬莱"
+	case SectXinghun:
+		return "星魂"
+	case SectTianxuan:
+		return "天玄"
+	default:
+		return "未知门派"
+	}
+}
+
+// SectDescription 门派背景与推荐加点说明
+func SectDescription(sect int8) string {
+	switch sect {
+	case SectWushuang:
+		return "无双善使枪术，推荐加点：力量、防御、体力"
+	case SectYingwu:
+		return "影舞善使刃术，推荐加点：力量、敏捷、体力"
+	case SectBiyun:
+		return "碧云善使弓术，推荐加点：力量、敏捷、体力"
+	case SectShushan:
+		return "蜀山善使剑术，推荐加点：力量、体力、智力"
+	case SectKunlun:
+		return "昆仑善使杖术，推荐加点：智力、防御、体力"
+	case SectPenglai:
+		return "蓬莱善使环术，推荐加点：智力、体力、防御"
+	case SectXinghun:
+		return "星魂善使幡术，推荐加点：智力、敏捷、防御"
+	case SectTianxuan:
+		return "天玄善使短杖，推荐加点：智力、防御、体力"
+	default:
+		return "门派资料暂未收录"
+	}
+}
+
+// RaceCoefficients 种族专属属性成长系数表
+// 天问中不同种族的加点收益完全不同，通过系数差异体现种族特色
+type RaceCoefficients struct {
+	StrengthAttack float64 // 力量对物理攻击力的转换比
+	StrengthSpeed  float64 // 力量对出手速度的微量加成
+	DefensePDef    float64 // 防御对物理防御力的转换比
+	DefenseMDef    float64 // 防御对法术防御力的转换比
+	DefenseSpeed   float64 // 防御对速度的微量加成
+	VitalityHP     float64 // 体力对气血上限的转换比
+	VitalityMDef   float64 // 体力对法术防御力的转换比
+	VitalitySpeed  float64 // 体力对速度的微量加成
+	IntellectAtk   float64 // 智力对法术攻击力的转换比
+	IntellectSpeed float64 // 智力对速度的转换比
+	AgilitySpeed   float64 // 敏捷对出手速度的转换比
+	AgilityEvasion float64 // 敏捷对闪避几率的转换比
+}
+
+// GetRaceCoefficients 获取天问四大种族的官方成长换算系数
+func GetRaceCoefficients(race int8) RaceCoefficients {
+	switch race {
+	case RaceHuman:
+		// 人族属性均衡，防御与体质表现优异
+		return RaceCoefficients{
+			StrengthAttack: 2.0, StrengthSpeed: 0.1,
+			DefensePDef: 3.15, DefenseMDef: 1.9, DefenseSpeed: 0.1,
+			VitalityHP: 10.5, VitalityMDef: 1.25, VitalitySpeed: 0.1,
+			IntellectAtk: 2.0, IntellectSpeed: 0,
+			AgilitySpeed: 0.7, AgilityEvasion: 1.0,
+		}
+	case RaceDemon:
+		// 妖族物理杀伤与气血成长冠绝全服，力量加成高达 2.1，气血高达 11.0
+		return RaceCoefficients{
+			StrengthAttack: 2.1, StrengthSpeed: 0.1,
+			DefensePDef: 3.0, DefenseMDef: 1.9, DefenseSpeed: 0.1,
+			VitalityHP: 11.0, VitalityMDef: 1.1, VitalitySpeed: 0.1,
+			IntellectAtk: 2.0, IntellectSpeed: 0,
+			AgilitySpeed: 0.7, AgilityEvasion: 1.0,
+		}
+	case RaceSea:
+		// 海族防御护甲最高，物理防御加成高达 3.3，法防加成 1.4
+		return RaceCoefficients{
+			StrengthAttack: 1.9, StrengthSpeed: 0.1,
+			DefensePDef: 3.3, DefenseMDef: 1.9, DefenseSpeed: 0.1,
+			VitalityHP: 10.5, VitalityMDef: 1.4, VitalitySpeed: 0.1,
+			IntellectAtk: 1.9, IntellectSpeed: 0,
+			AgilitySpeed: 0.7, AgilityEvasion: 1.0,
+		}
+	case RaceFeather:
+		// 羽族法术攻击高达 2.1，出手迅捷，闪避率高
+		return RaceCoefficients{
+			StrengthAttack: 2.0, StrengthSpeed: 0.1,
+			DefensePDef: 3.0, DefenseMDef: 1.9, DefenseSpeed: 0.1,
+			VitalityHP: 10.0, VitalityMDef: 1.4, VitalitySpeed: 0.1,
+			IntellectAtk: 2.1, IntellectSpeed: 0,
+			AgilitySpeed: 0.7, AgilityEvasion: 1.0,
+		}
+	default:
+		return RaceCoefficients{
+			StrengthAttack: 2.0, StrengthSpeed: 0.1,
+			DefensePDef: 3.0, DefenseMDef: 1.9, DefenseSpeed: 0.1,
+			VitalityHP: 10.0, VitalityMDef: 1.25, VitalitySpeed: 0.1,
+			IntellectAtk: 2.0, IntellectSpeed: 0,
+			AgilitySpeed: 0.7, AgilityEvasion: 1.0,
+		}
+	}
+}
+
+// CombatStats 角色、随从与怪物的完整战斗攻防与元素属性
+type CombatStats struct {
+	MaxHP          int32 // 生命值上限
+	MaxMP          int32 // 法力值上限
+	MaxSP          int16 // 怒气值上限，标准固定为 150，用于释放愤怒特技与法宝绝技
+	PhysAtk        int32 // 物理攻击力
+	MagAtk         int32 // 法术攻击力
+	PhysDef        int32 // 物理防御力
+	MagDef         int32 // 法术防御力
+	Speed          int16 // 出手速度，回合制按速度从高到低决定行动先后
+	Hit            int16 // 命中几率
+	Dodge          int16 // 闪避几率
+	PhysCrit       int16 // 物理暴击几率，万分比单位（如 500 代表 5%）
+	MagCrit        int16 // 法术暴击几率，万分比单位
+	CritDamage     int16 // 暴击伤害倍率，万分比单位（基础值 15000 代表 150%）
+	PhysCritResist int16 // 物理抗暴几率，万分比单位
+	MagCritResist  int16 // 法术抗暴几率，万分比单位
+	SealHit        int16 // 封印命中几率，万分比单位
+	SealResist     int16 // 封印抗性几率，万分比单位
+	HealPower      int16 // 治疗强度，提升治疗技能效果
+
+	DamageBonus      int16 // 全系最终增伤比例，万分比单位
+	PhysDamageBonus  int16 // 物理增伤比例，万分比单位
+	MagDamageBonus   int16 // 法术增伤比例，万分比单位
+	DamageReduce     int16 // 全系最终减伤比例，万分比单位
+	PhysDamageReduce int16 // 物理伤害减免比例，万分比单位
+	MagDamageReduce  int16 // 法术伤害减免比例，万分比单位
+
+	HPRegen int32 // 回合初气血自然回复量
+	MPRegen int32 // 回合初法力自然回复量
+
+	// 元素暴击几率（百分比单位）
+	LightningCrit int8 // 雷暴几率
+	WindCrit      int8 // 风暴几率
+	FireCrit      int8 // 火暴几率
+	WaterCrit     int8 // 水暴几率
+	EarthCrit     int8 // 土暴几率
+
+	// 元素攻击点数（附加固定属性伤害）
+	LightningAtk int32 // 雷攻点数
+	WindAtk      int32 // 风攻点数
+	FireAtk      int32 // 火攻点数
+	WaterAtk     int32 // 水攻点数
+	EarthAtk     int32 // 土攻点数
+
+	// 元素抗性减免（万分比单位）
+	LightningResist int16 // 雷系抗性
+	WindResist      int16 // 风系抗性
+	FireResist      int16 // 火系抗性
+	WaterResist     int16 // 水系抗性
+	EarthResist     int16 // 土系抗性
+
+	// 百分比上限加成
+	MaxHPPercent int16 // 生命上限百分比加成，万分比单位（如 500 表示 +5%）
+	MaxMPPercent int16 // 法力上限百分比加成，万分比单位
+
+	// 回合制特色攻防机制
+	CounterRate       int16 // 物理反击几率，万分比单位
+	CounterDamageRate int16 // 物理反击伤害比例，万分比单位（基础值 10000 代表 100% 普攻伤害）
+	ReflectRate       int16 // 受到攻击时的反震几率，万分比单位
+	ReflectDamageRate int16 // 受到攻击时的反震伤害比例，万分比单位（基础值 5000 代表反震 50% 受击伤害）
+	LifestealRate     int16 // 物理与法术吸血比例，万分比单位
+	SPCostReduce      int16 // 特技怒气消耗降低比例，万分比单位（如愤怒特效 2000 表示降低 20%）
+	GodBlessRate      int16 // 致命伤触发神佑复活几率，万分比单位
+	PhysPenetrate     int16 // 物理穿透，忽视目标护甲比例，万分比单位
+	MagPenetrate      int16 // 法术穿透，忽视目标法防比例，万分比单位
+}
+
+// Add 将外部属性累加至当前数值集合
+func (s *CombatStats) Add(other CombatStats) {
+	s.MaxHP += other.MaxHP
+	s.MaxMP += other.MaxMP
+	s.MaxSP += other.MaxSP
+	s.PhysAtk += other.PhysAtk
+	s.MagAtk += other.MagAtk
+	s.PhysDef += other.PhysDef
+	s.MagDef += other.MagDef
+	s.Speed += other.Speed
+	s.Hit += other.Hit
+	s.Dodge += other.Dodge
+	s.PhysCrit += other.PhysCrit
+	s.MagCrit += other.MagCrit
+	s.CritDamage += other.CritDamage
+	s.PhysCritResist += other.PhysCritResist
+	s.MagCritResist += other.MagCritResist
+	s.SealHit += other.SealHit
+	s.SealResist += other.SealResist
+	s.HealPower += other.HealPower
+	s.DamageBonus += other.DamageBonus
+	s.PhysDamageBonus += other.PhysDamageBonus
+	s.MagDamageBonus += other.MagDamageBonus
+	s.DamageReduce += other.DamageReduce
+	s.PhysDamageReduce += other.PhysDamageReduce
+	s.MagDamageReduce += other.MagDamageReduce
+	s.HPRegen += other.HPRegen
+	s.MPRegen += other.MPRegen
+	s.LightningCrit += other.LightningCrit
+	s.WindCrit += other.WindCrit
+	s.FireCrit += other.FireCrit
+	s.WaterCrit += other.WaterCrit
+	s.EarthCrit += other.EarthCrit
+	s.LightningAtk += other.LightningAtk
+	s.WindAtk += other.WindAtk
+	s.FireAtk += other.FireAtk
+	s.WaterAtk += other.WaterAtk
+	s.EarthAtk += other.EarthAtk
+	s.LightningResist += other.LightningResist
+	s.WindResist += other.WindResist
+	s.FireResist += other.FireResist
+	s.WaterResist += other.WaterResist
+	s.EarthResist += other.EarthResist
+	s.MaxHPPercent += other.MaxHPPercent
+	s.MaxMPPercent += other.MaxMPPercent
+	s.CounterRate += other.CounterRate
+	s.CounterDamageRate += other.CounterDamageRate
+	s.ReflectRate += other.ReflectRate
+	s.ReflectDamageRate += other.ReflectDamageRate
+	s.LifestealRate += other.LifestealRate
+	s.SPCostReduce += other.SPCostReduce
+	s.GodBlessRate += other.GodBlessRate
+	s.PhysPenetrate += other.PhysPenetrate
+	s.MagPenetrate += other.MagPenetrate
+}
+
+// StatModifier 属性修饰器接口，任何为角色增加属性的子系统均需实现
+type StatModifier interface {
+	GetBonusStats() CombatStats
+}
+
+// StatPoints 五维基础加点属性
+type StatPoints struct {
+	Strength         int16 // 力量加点
+	Defense          int16 // 防御加点
+	Vitality         int16 // 体力加点
+	Intellect        int16 // 智力加点
+	Agility          int16 // 敏捷加点
+	UnassignedPoints int16 // 未分配潜能点
+}
+
+// ToCombatStats 严格按照种族专属成长系数将五维点数折算为真实战斗攻防数值
+func (p *StatPoints) ToCombatStats(raceCode int8, level int8) CombatStats {
+	coeff := GetRaceCoefficients(raceCode)
+
+	// 角色随等级成长自带的隐藏基础点数：基数 24 + 角色等级
+	hiddenBase := int64(24 + int(level))
+
+	totalStrength := hiddenBase + int64(p.Strength)
+	totalDefense := hiddenBase + int64(p.Defense)
+	totalVitality := hiddenBase + int64(p.Vitality)
+	totalIntellect := hiddenBase + int64(p.Intellect)
+	totalAgility := hiddenBase + int64(p.Agility)
+
+	var s CombatStats
+	s.MaxHP = int32(math.Round(float64(totalVitality) * coeff.VitalityHP))
+	s.MaxMP = 80  // 角色法力基础上限
+	s.MaxSP = 150 // 怒气上限固定 150
+
+	s.PhysAtk = int32(math.Round(float64(totalStrength) * coeff.StrengthAttack))
+	s.MagAtk = int32(math.Round(float64(totalIntellect) * coeff.IntellectAtk))
+	s.PhysDef = int32(math.Round(float64(totalDefense) * coeff.DefensePDef))
+	s.MagDef = int32(math.Round(float64(totalDefense)*coeff.DefenseMDef + float64(totalVitality)*coeff.VitalityMDef))
+
+	// 出手速度由全维度加权合成（敏捷为主，力量、防御、体力微量加成）
+	spd := float64(totalStrength)*coeff.StrengthSpeed +
+		float64(totalDefense)*coeff.DefenseSpeed +
+		float64(totalVitality)*coeff.VitalitySpeed +
+		float64(totalIntellect)*coeff.IntellectSpeed +
+		float64(totalAgility)*coeff.AgilitySpeed
+
+	s.Speed = int16(math.Round(spd))
+	s.Hit = 100 // 基础命中基准
+	s.Dodge = int16(math.Round(float64(totalAgility) * coeff.AgilityEvasion))
+	s.CritDamage = 15000        // 基础暴击倍率 150%
+	s.CounterDamageRate = 10000 // 基础反击伤害倍率 100%
+	s.ReflectDamageRate = 5000  // 基础反震伤害比例 50%
+	return s
+}
+
+// DualBuild 角色双心法加点方案及装备附加点数管理
+type DualBuild struct {
+	BuildOne       StatPoints // 第一套基础加点方案，如全力任务流
+	BuildTwo       StatPoints // 第二套基础加点方案，如血敏生存PK流
+	ActiveSpec     int8       // 当前选中的方案编号：0 为方案一，1 为方案二
+	SpecUnlocked   bool       // 双心法是否已解锁
+	EquipmentBonus StatPoints // 装备与法宝附加的基础五维属性（用于加点面板绿字展示）
+}
+
+// GetBonusStats 依照当前激活的心法方案与种族折算战斗数值
+func (db *DualBuild) GetBonusStats(raceCode int8, level int8) CombatStats {
+	points := db.BuildOne
+	if db.ActiveSpec == 1 {
+		points = db.BuildTwo
+	}
+	combined := StatPoints{
+		Strength:  points.Strength + db.EquipmentBonus.Strength,
+		Defense:   points.Defense + db.EquipmentBonus.Defense,
+		Vitality:  points.Vitality + db.EquipmentBonus.Vitality,
+		Intellect: points.Intellect + db.EquipmentBonus.Intellect,
+		Agility:   points.Agility + db.EquipmentBonus.Agility,
+	}
+	return combined.ToCombatStats(raceCode, level)
+}
+
+// EquipSlot 角色装备栏位定义，对应客户端装备格与协议槽位
+type EquipSlot int8
+
+const (
+	EquipSlotNone     EquipSlot = 0  // 非装备或未装备
+	EquipSlotHelmet   EquipSlot = 1  // 头部/头盔
+	EquipSlotNecklace EquipSlot = 2  // 项链
+	EquipSlotArmor    EquipSlot = 3  // 衣服/铠甲
+	EquipSlotBelt     EquipSlot = 4  // 腰带
+	EquipSlotGloves   EquipSlot = 5  // 护手/护腕
+	EquipSlotRingLeft EquipSlot = 6  // 左戒指
+	EquipSlotCloak    EquipSlot = 7  // 披风/斗篷
+	EquipSlotShield   EquipSlot = 8  // 副手/盾牌
+	EquipSlotPants    EquipSlot = 9  // 裤子/护腿
+	EquipSlotShoes    EquipSlot = 10 // 鞋子
+	EquipSlotRingRgt  EquipSlot = 11 // 右戒指
+	EquipSlotWing     EquipSlot = 12 // 翅膀/羽翼
+	EquipSlotWeapon   EquipSlot = 13 // 主手武器
+	EquipSlotTalisman EquipSlot = 15 // 护符/玉佩/灵佩，对应协议槽位 15
+	EquipSlotArtifact EquipSlot = 17 // 法宝/神器
+)
+
+// ItemType 物品大类定义
+type ItemType int8
+
+const (
+	ItemTypeGeneral    ItemType = 0 // 杂物材料
+	ItemTypeEquip      ItemType = 1 // 武器防具
+	ItemTypeConsumable ItemType = 2 // 气血法力药品
+	ItemTypeEssence    ItemType = 3 // 魔精
+	ItemTypeSoul       ItemType = 4 // 武魂碎片
+)
+
+// InlaidGem 装备镶嵌的宝石或魔精实体
+type InlaidGem struct {
+	SlotIndex int8        // 镶嵌孔位下标
+	GemID     int32       // 宝石道具模板编号
+	Name      string      // 宝石名称，例如火红晶、太阳石、舍利子、光芒石
+	Level     int8        // 宝石段数或等级
+	Bonus     CombatStats // 宝石提供的数值攻防加成
+}
+
+// Item 物品实体数据
+type Item struct {
+	InstanceID     int64          // 全局唯一流水号
+	TemplateID     int32          // 策划配置模板编号
+	Name           string         // 物品名称
+	Type           ItemType       // 物品大类
+	Slot           EquipSlot      // 若为装备，对应的装备栏位
+	RequiredLevel  int16          // 穿戴需求等级
+	RequiredSect   int8           // 门派限制，0 为通用
+	RequiredGender int8           // 穿戴性别限制：0为通用，1为男性，2为女性
+	Quality        int8           // 装备品质：1凡品，2良品，3上品，4精品，5仙品
+	Score          int32          // 装备综合战力评分
+	Count          int32          // 堆叠数量
+	MaxStack       int32          // 堆叠上限
+	IsBind         bool           // 是否绑定
+	Durability     int16          // 当前耐久度
+	MaxDurability  int16          // 耐久度上限
+	EnhanceLevel   int16          // 强化等级，强化提升基础攻防
+	IsIdentified   bool           // 装备是否已鉴定，未鉴定不可穿戴且不产生词条属性
+	BonusPoints    StatPoints     // 装备附带的基础五维属性加成（力量、防御、体力、智力、敏捷）
+	Stats          CombatStats    // 附加攻防数值
+	InlaidGems     []InlaidGem    // 装备镶嵌的宝石或魔精列表
+	AppraisalStats CombatStats    // 鉴定或洗炼生成的附加战斗攻防词条
+	AppraisalBonus StatPoints     // 鉴定或洗炼生成的附加五维属性（力量、敏捷等绿字）
+	SpecialSkills  []int32        // 附带特技编号列表（消耗怒气施放）
+	SpecialEffects []int32        // 附带特效编号列表（如神佑、愤怒、简易、必杀）
+	CreatorName    string         // 打造签名者角色名
+	Ext            map[string]any // 扩展字典（孔位开孔数、洗炼历史等）
+}
+
+// GetTotalStats 综合计算装备的基础属性、强化增幅、宝石镶嵌以及鉴定附加属性
+func (item *Item) GetTotalStats() CombatStats {
+	if item == nil || (item.Type == ItemTypeEquip && !item.IsIdentified) {
+		return CombatStats{}
+	}
+
+	total := item.Stats
+
+	// 装备强化加成：每级强化提升基础攻防 5% 增幅，并微量提升生命上限
+	if item.EnhanceLevel > 0 {
+		rate := float64(item.EnhanceLevel) * 0.05
+		total.PhysAtk += int32(math.Round(float64(item.Stats.PhysAtk) * rate))
+		total.MagAtk += int32(math.Round(float64(item.Stats.MagAtk) * rate))
+		total.PhysDef += int32(math.Round(float64(item.Stats.PhysDef) * rate))
+		total.MagDef += int32(math.Round(float64(item.Stats.MagDef) * rate))
+		total.MaxHP += int32(math.Round(float64(item.Stats.MaxHP) * rate))
+	}
+
+	// 宝石与魔精镶嵌属性累加
+	for _, gem := range item.InlaidGems {
+		total.Add(gem.Bonus)
+	}
+
+	// 鉴定附加攻防属性词条累加
+	total.Add(item.AppraisalStats)
+
+	return total
+}
+
+// GetTotalBonusPoints 获取装备基础与鉴定附加的完整五维点数
+func (item *Item) GetTotalBonusPoints() StatPoints {
+	if item == nil || (item.Type == ItemTypeEquip && !item.IsIdentified) {
+		return StatPoints{}
+	}
+	return StatPoints{
+		Strength:  item.BonusPoints.Strength + item.AppraisalBonus.Strength,
+		Defense:   item.BonusPoints.Defense + item.AppraisalBonus.Defense,
+		Vitality:  item.BonusPoints.Vitality + item.AppraisalBonus.Vitality,
+		Intellect: item.BonusPoints.Intellect + item.AppraisalBonus.Intellect,
+		Agility:   item.BonusPoints.Agility + item.AppraisalBonus.Agility,
+	}
+}
+
+// Inventory 通用容器，用于随身背包、仓库、已穿装备与魔精槽
+type Inventory struct {
+	Name     string          // 容器名称
+	Capacity int16           // 最大格子数
+	Slots    map[int16]*Item // 格子索引与物品的映射
+	mu       sync.RWMutex    // 容器操作互斥锁
+}
+
+func NewInventory(name string, capacity int16) *Inventory {
+	return &Inventory{
+		Name:     name,
+		Capacity: capacity,
+		Slots:    make(map[int16]*Item),
+	}
+}
+
+func (inv *Inventory) Expand(extra int16) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	inv.Capacity += extra
+}
+
+func (inv *Inventory) GetBonusStats() CombatStats {
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+
+	var total CombatStats
+	for _, item := range inv.Slots {
+		if item != nil {
+			total.Add(item.GetTotalStats())
+		}
+	}
+	return total
+}
+
+// GetBonusPoints 计算并汇总当前容器中所有装备附带的五维加点点数
+func (inv *Inventory) GetBonusPoints() StatPoints {
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+
+	var total StatPoints
+	for _, item := range inv.Slots {
+		if item != nil {
+			pts := item.GetTotalBonusPoints()
+			total.Strength += pts.Strength
+			total.Defense += pts.Defense
+			total.Vitality += pts.Vitality
+			total.Intellect += pts.Intellect
+			total.Agility += pts.Agility
+		}
+	}
+	return total
+}
+
+// MartialSoul 武魂系统
+type MartialSoul struct {
+	SoulID    int32          // 武魂编号
+	Name      string         // 武魂名称
+	Stage     int8           // 觉醒阶数
+	Star      int8           // 武魂星级
+	Bonus     CombatStats    // 附体属性
+	Skills    []int32        // 觉醒招式
+	ExtFields map[string]any // 扩展参数
+}
+
+func (ms *MartialSoul) GetBonusStats() CombatStats {
+	if ms == nil {
+		return CombatStats{}
+	}
+	return ms.Bonus
+}
+
+// Wing 羽翼翅膀系统，对应协议 1603 的三层羽翼模型外观与绝技
+type Wing struct {
+	WingID       int32       // 羽翼编号
+	Name         string      // 羽翼名称
+	Level        int16       // 羽翼阶级
+	SpriteID     int32       // 外观模型编号
+	StatBonus    CombatStats // 翅膀属性
+	Skills       []int32     // 羽翼特技
+	MirrorPartID int8        // 镜像羽层编号
+	AccentPartID int8        // 装饰流光层编号
+}
+
+func (w *Wing) GetBonusStats() CombatStats {
+	if w == nil {
+		return CombatStats{}
+	}
+	return w.StatBonus
+}
+
+// PetType 宠物分类定义
+type PetType int8
+
+const (
+	PetTypeWild    PetType = 0 // 普通野生
+	PetTypeBaby    PetType = 1 // 初生宝宝
+	PetTypeVariant PetType = 2 // 变异天骄
+	PetTypeGod     PetType = 3 // 永生神兽
+)
+
+// PetAptitude 宠物资质与成长率
+type PetAptitude struct {
+	PhysAtkApt  int16   // 物理攻击资质
+	MagAtkApt   int16   // 法术攻击资质
+	PhysDefApt  int16   // 物理防御资质
+	VitalityApt int16   // 体力气血资质
+	SpeedApt    int16   // 出手速度资质
+	GrowthRate  float64 // 综合成长率
+}
+
+// Pet 宠物对象
+type Pet struct {
+	PetID        int32       // 宠物唯一流水编号
+	ModelID      int32       // 宠物模型资源编号
+	Name         string      // 宠物昵称
+	Type         PetType     // 宠物分类
+	Level        int8        // 宠物等级
+	Exp          int64       // 当前经验值
+	NextLevelExp int64       // 升下一级所需经验
+	Loyalty      int8        // 忠诚度，低于一定阈值拒绝出战
+	Lifespan     int32       // 寿命，参战阵亡扣减，为零无法参战
+	IsFighting   bool        // 当前是否处于出战状态
+	IsFollowing  bool        // 大地图是否跟随主人游弋
+	Score        int32       // 宠物综合战力评分
+	HP           int32       // 当前生命值
+	MP           int32       // 当前法力值
+	Points       StatPoints  // 宠物自身的五维加点与潜能点
+	Aptitude     PetAptitude // 基础资质与成长系数
+	Stats        CombatStats // 宠物攻防与属性上限
+	SkillIDs     []int32     // 宠物习得技能列表
+	NeidanSkills []int32     // 内丹镶嵌特技列表
+}
+
+// RecalculateStats 根据资质、成长率、当前等级与五维加点动态刷新宠物的全部战斗攻防数值
+func (pet *Pet) RecalculateStats() {
+	lvl := float64(pet.Level)
+	growth := pet.Aptitude.GrowthRate
+	if growth <= 0 {
+		growth = 1.0
+	}
+
+	// 宠物隐藏基础点数随等级自然增长
+	hiddenBase := float64(20 + int(pet.Level))
+	totalStr := hiddenBase + float64(pet.Points.Strength)
+	totalDef := hiddenBase + float64(pet.Points.Defense)
+	totalVit := hiddenBase + float64(pet.Points.Vitality)
+	totalInt := hiddenBase + float64(pet.Points.Intellect)
+	totalAgi := hiddenBase + float64(pet.Points.Agility)
+
+	var s CombatStats
+	s.MaxHP = int32(math.Round(lvl*float64(pet.Aptitude.VitalityApt)*0.0028 + totalVit*growth*6.0))
+	s.MaxMP = int32(math.Round(lvl*float64(pet.Aptitude.MagAtkApt)*0.002 + totalInt*growth*2.5))
+	s.MaxSP = 150
+
+	s.PhysAtk = int32(math.Round(lvl*float64(pet.Aptitude.PhysAtkApt)*0.0014 + totalStr*growth*1.5))
+	s.MagAtk = int32(math.Round(lvl*float64(pet.Aptitude.MagAtkApt)*0.0014 + totalInt*growth*1.3))
+	s.PhysDef = int32(math.Round(lvl*float64(pet.Aptitude.PhysDefApt)*0.0016 + totalDef*growth*1.8))
+	s.MagDef = int32(math.Round(lvl*float64(pet.Aptitude.PhysDefApt)*0.001 + totalDef*0.8 + totalVit*0.4))
+
+	s.Speed = int16(math.Round(float64(pet.Aptitude.SpeedApt)*0.001*totalAgi*growth + lvl*0.1))
+	s.Hit = 100
+	s.Dodge = int16(math.Round(totalAgi * 0.8))
+	s.CritDamage = 15000
+	s.CounterDamageRate = 10000
+	s.ReflectDamageRate = 5000
+
+	pet.Stats = s
+	if pet.HP > s.MaxHP || pet.HP == 0 {
+		pet.HP = s.MaxHP
+	}
+	if pet.MP > s.MaxMP || pet.MP == 0 {
+		pet.MP = s.MaxMP
+	}
+}
+
+// NewStarterPet 生成天问经典新手初始三选一宠物
+func NewStarterPet(petModelID int32, petName string) (*Pet, error) {
+	pet := &Pet{
+		PetID:        1001,
+		ModelID:      petModelID,
+		Name:         petName,
+		Type:         PetTypeBaby,
+		Level:        1,
+		Exp:          0,
+		NextLevelExp: 100,
+		Loyalty:      100,
+		Lifespan:     10000,
+		IsFighting:   true,
+		IsFollowing:  false,
+		Score:        300,
+		SkillIDs:     make([]int32, 0),
+		NeidanSkills: make([]int32, 0),
+	}
+
+	switch petModelID {
+	case 40111: // 野猪：高体质高攻
+		pet.Aptitude = PetAptitude{
+			PhysAtkApt: 1250, MagAtkApt: 800, PhysDefApt: 1000, VitalityApt: 1300, SpeedApt: 900, GrowthRate: 1.12,
+		}
+		pet.Stats = CombatStats{
+			MaxHP: 350, MaxMP: 50, MaxSP: 150,
+			PhysAtk: 45, PhysDef: 25, Speed: 8, Hit: 100, CritDamage: 15000,
+			CounterDamageRate: 10000, ReflectDamageRate: 5000,
+		}
+	case 30811: // 恐兽：高护甲肉盾
+		pet.Aptitude = PetAptitude{
+			PhysAtkApt: 1000, MagAtkApt: 700, PhysDefApt: 1350, VitalityApt: 1200, SpeedApt: 750, GrowthRate: 1.10,
+		}
+		pet.Stats = CombatStats{
+			MaxHP: 400, MaxMP: 40, MaxSP: 150,
+			PhysAtk: 35, PhysDef: 35, Speed: 6, Hit: 100, CritDamage: 15000,
+			CounterDamageRate: 10000, ReflectDamageRate: 5000,
+		}
+	case 40511: // 灵狐：高速高法攻
+		pet.Aptitude = PetAptitude{
+			PhysAtkApt: 800, MagAtkApt: 1350, PhysDefApt: 850, VitalityApt: 950, SpeedApt: 1300, GrowthRate: 1.15,
+		}
+		pet.Stats = CombatStats{
+			MaxHP: 260, MaxMP: 120, MaxSP: 150,
+			MagAtk: 45, PhysDef: 18, Speed: 15, Hit: 100, CritDamage: 15000,
+			CounterDamageRate: 10000, ReflectDamageRate: 5000,
+		}
+	default:
+		return nil, fmt.Errorf("未知新手宠物原型: %d", petModelID)
+	}
+
+	pet.HP = pet.Stats.MaxHP
+	pet.MP = pet.Stats.MaxMP
+	return pet, nil
+}
+
+// Mount 坐骑系统
+type Mount struct {
+	MountID   int32       // 坐骑编号
+	Name      string      // 坐骑名称
+	SpriteID  int32       // 坐骑模型资源号
+	IsRiding  bool        // 是否处于骑乘状态
+	StatBonus CombatStats // 骑乘提供的属性加成
+}
+
+func (m *Mount) GetBonusStats() CombatStats {
+	if m != nil && m.IsRiding {
+		return m.StatBonus
+	}
+	return CombatStats{}
+}
+
+// CultivationLevel 角色与宠物的四项核心修炼等级
+type CultivationLevel struct {
+	AttackLevel  int8 // 攻法修炼等级，按百分比提升造成的物理与法术伤害
+	DefenseLevel int8 // 物防修炼等级，按百分比减免受到的物理伤害
+	MagDefLevel  int8 // 法防修炼等级，按百分比减免受到的法术伤害
+	SealResLevel int8 // 抗封修炼等级，按万分比提升抵御封印咒法的概率
+}
+
+// GetBonusStats 计算修炼等级对角色战斗攻防与伤害比例的加成
+func (c CultivationLevel) GetBonusStats() CombatStats {
+	var s CombatStats
+
+	// 攻法修炼：每级提升 2% 伤害加成（200 万分比），并提升 5 点物理与法术攻击力以及暴击率
+	if c.AttackLevel > 0 {
+		lvl := int16(c.AttackLevel)
+		s.DamageBonus += lvl * 200
+		s.PhysAtk += int32(lvl) * 5
+		s.MagAtk += int32(lvl) * 5
+		s.PhysCrit += lvl * 20
+		s.MagCrit += lvl * 20
+	}
+
+	// 物防修炼：每级提升 2% 物理减伤比例，并提升 5 点物理防御力与抗暴率
+	if c.DefenseLevel > 0 {
+		lvl := int16(c.DefenseLevel)
+		s.PhysDamageReduce += lvl * 200
+		s.PhysDef += int32(lvl) * 5
+		s.PhysCritResist += lvl * 20
+	}
+
+	// 法防修炼：每级提升 2% 法术减伤比例，并提升 5 点法术防御力与法术抗暴
+	if c.MagDefLevel > 0 {
+		lvl := int16(c.MagDefLevel)
+		s.MagDamageReduce += lvl * 200
+		s.MagDef += int32(lvl) * 5
+		s.MagCritResist += lvl * 20
+	}
+
+	// 抗封修炼：每级提升 2% 封印抗性几率
+	if c.SealResLevel > 0 {
+		s.SealResist += int16(c.SealResLevel) * 200
+	}
+
+	return s
+}
+
+// 辅助生活技能编号常量定义
+const (
+	LifeSkillFitness    int32 = 101 // 强身术：按百分比提升气血上限
+	LifeSkillMeditation int32 = 102 // 冥想术：提升法力上限点数
+	LifeSkillAlchemy    int32 = 103 // 炼药术：提高炼制高品质药品的成功率
+	LifeSkillCooking    int32 = 104 // 烹饪术：提高烹制珍馐美馔的品质
+	LifeSkillForging    int32 = 105 // 打造术：制造高品质武器
+	LifeSkillTailoring  int32 = 106 // 裁缝术：制造高品质铠甲护具
+	LifeSkillBreathing  int32 = 107 // 调息术：每回合初气血自然回复
+	LifeSkillFocus      int32 = 108 // 凝神术：每回合初法力自然回复
+)
+
+// TitleDefinition 称号属性与配置定义
+type TitleDefinition struct {
+	TitleID     int32       // 称号全局唯一编号
+	Name        string      // 称号名称
+	Bonus       CombatStats // 佩戴称号时提供的属性加成
+	Description string      // 称号获取说明或来历
+}
+
+// Wealth 角色经济系统、生产精力与声望数值
+type Wealth struct {
+	SilverCoins       int64 // 银两，日常可交易流通货币
+	ReserveCoins      int64 // 储备金，专用绑定消费货币，仅能用于招式精进与突破
+	ImmortalCrystals  int32 // 仙晶，充值元宝
+	RechargePoints    int32 // 充值累计积分
+	Cultivation       int32 // 修为点数，用于提升门派技能等级
+	Stamina           int16 // 当前体力，用于烹饪做菜、炼药、打造装备
+	MaxStamina        int16 // 最大体力
+	VitalityEnergy    int16 // 当前活力，用于帮派打工与辅助技艺
+	MaxVitalityEnergy int16 // 最大活力
+	SectContribution  int32 // 门派师门贡献度
+	GuildContribution int32 // 帮派贡献度，用于升级帮派修炼与学习生活辅助技能
+	Popularity        int32 // 人气功德值
+	ChivalryPoints    int32 // 侠义值，协助低等级玩家通关剧情或降妖获得
+	ArenaPoints       int32 // 比武与论剑荣誉积分
+}
+
+// LearnedSkill 已习得技能
+type LearnedSkill struct {
+	SkillID     int32       // 技能编号
+	Name        string      // 技能名称
+	Level       int16       // 技能当前等级
+	Proficiency int32       // 技能熟练度
+	CostType    int8        // 消耗类型：0为法力(MP)，1为生命(HP)，2为怒气(SP)
+	CostValue   int32       // 技能施放消耗数值
+	AutoCast    bool        // 自动战斗中是否设为默认施放
+	BonusStats  CombatStats // 随招式等级成长的常驻攻防与暴击属性
+}
+
+type SkillBook struct {
+	Skills        map[int32]*LearnedSkill
+	DefaultAction int32 // 挂机默认招式编号，0 代表普通攻击
+}
+
+// QuestStatus 任务流转状态
+type QuestStatus int8
+
+const (
+	QuestStatusAvailable QuestStatus = 0 // 达到条件可接取
+	QuestStatusAccepted  QuestStatus = 1 // 任务进行中
+	QuestStatusReady     QuestStatus = 2 // 目标已达成，等待交付
+	QuestStatusCompleted QuestStatus = 3 // 已领奖完成
+)
+
+type PlayerQuest struct {
+	QuestID  string
+	Name     string
+	Status   QuestStatus
+	Progress map[string]int32
+}
+
+// AutoHealConfig 挂机自愈配置
+type AutoHealConfig struct {
+	Enabled     bool // 是否开启自动吃药
+	HPThreshold int8 // 气血百分比警戒线
+	MPThreshold int8 // 法力百分比警戒线
+}
+
+// ClientGameConfig 客户端基础设置偏好
+type ClientGameConfig struct {
+	EnableMusic      bool // 是否开启背景音乐
+	EnableSFX        bool // 是否开启游戏音效
+	ReceiveWorldChat bool // 是否接收世界频道聊天
+}
+
+// PKSystem PK 模式与红名机制
+type PKSystem struct {
+	Mode    int8  // 对战模式：0和平，1善恶组队，2自由混战
+	PKValue int16 // 罪恶红名值，击杀白名玩家会增加
+}
+
+// TeamInfo 组队与大地图跑图跟随
+type TeamInfo struct {
+	TeamID      int64 // 队伍编号
+	IsLeader    bool  // 是否队长
+	LeaderID    int32 // 队长角色编号
+	FormationID int16 // 阵法编号
+	IsFollowing bool  // 大地图是否跟随队长
+}
+
+// SocialInfo 角色社交网络与宗族背景
+type SocialInfo struct {
+	Spouse       string  // 配偶姓名
+	GuildID      int64   // 帮派编号
+	GuildName    string  // 帮派名称
+	FamilyName   string  // 家族名称
+	PreviousName string  // 曾用名记录
+	Friends      []int32 // 好友列表
+	Blacklist    []int32 // 黑名单
+}
+
+// BattleState 战斗状态机
+type BattleState int8
+
+const (
+	StateNone            BattleState = 0 // 大地图自由漫游
+	StateWaitingCommand  BattleState = 1 // 等待玩家下达回合指令
+	StateExecutingAction BattleState = 2 // 双方按出手速度结算动作与伤害
+	StateRoundEnd        BattleState = 3 // 回合结算与状态衰减
+	StateBattleEnded     BattleState = 4 // 战斗结束退出
+)
+
+// CombatBuff 战场持续增益、减益与控制状态
+type CombatBuff struct {
+	BuffID     int32   // 状态效果编号
+	Name       string  // 状态名称（如：定身、剧毒、金刚护体）
+	Duration   int8    // 剩余持续回合数
+	EffectType int8    // 效果分类：0控场封印, 1属性增减, 2持续掉血, 3持续回血, 4护盾减伤
+	Value      int32   // 固定数值加成或每回合结算量
+	Rate       float64 // 百分比加成比例
+}
+
+// CombatUnit 通用战场参战单位，玩家、怪物与宠物全复用
+type CombatUnit struct {
+	UnitID            int32        // 战场临时站位编号（1至10）
+	EntityID          int32        // 映射的大地图实体编号（Player 的 CharID 或 Pet 的 PetID）
+	EntityType        int8         // 实体类型：0为玩家，1为宠物，2为怪物
+	Name              string       // 单位名称
+	Level             int8         // 等级
+	IsEnemy           bool         // 是否属于敌方阵营
+	Position          int16        // 战场阵位编号：我方 1-5 角色、6-10 宠物，敌方 1-10
+	HP                int32        // 当前生命值
+	MP                int32        // 当前法力值
+	SP                int16        // 当前怒气值
+	Stats             CombatStats  // 战斗属性面板（上限与攻防抗性）
+	IsAlive           bool         // 是否存活
+	IsDefending       bool         // 本回合是否处于主动防御姿态（伤害减半）
+	CanCastSkill      bool         // 是否能够施放法术（为 false 表示受法术封印/定身）
+	CanPhysicalAttack bool         // 是否能够进行物理普攻（为 false 表示受物理封印/错骨）
+	CanUseItem        bool         // 是否能够使用战斗道具（为 false 表示受禁药影响）
+	IsConfused        bool         // 是否处于混乱状态（随机攻击在场存活单位）
+	GhostCountdown    int8         // 鬼魂倒地等待复活的回合数，0 为未倒地或非鬼魂
+	Buffs             []CombatBuff // 身上当前生效的持续状态列表
+	SkillIDs          []int32      // 可用招式列表
+}
+
+// Player 游戏角色核心实体
+type Player struct {
+	mu sync.RWMutex `json:"-"` // 角色整体数据并发读写锁
+
+	// 网络与账号
+	Conn           net.Conn   `json:"-"` // 底层 TCP 网络连接
+	AccountID      int64      // 所属账号唯一编号
+	SlotIndex      int8       // 选角栏位下标（0、1、2）
+	Username       string     // 账号登录名
+	AuthToken      string     // 会话鉴权令牌
+	AccountStatus  int8       // 账号状态：0正常，1禁言，2封禁
+	VipLevel       int8       // 账号 VIP 特权等级
+	IsSafetyLocked bool       // 是否处于二级密码安全锁保护状态
+	CreateTime     int64      // 角色创建时间戳（毫秒）
+	LastLoginTime  int64      // 上次登入时间戳（毫秒）
+	LastSaveTime   int64      // 上次存档时间戳（毫秒）
+	Revision       int64      // 存档数据版本号（用于乐观锁防脏写）
+	ConnLock       sync.Mutex `json:"-"` // Socket 发包互斥锁
+
+	// 外观与身份
+	CharID         int32           // 角色流水编号
+	Name           string          // 角色姓名
+	SectID         int16           // 门派与种族复合编号，十位代表门派，个位代表种族
+	SectCode       int8            // 门派编号（1至8）
+	RaceCode       int8            // 种族编号（1人族 2妖族 3海族 4羽族）
+	Gender         int8            // 性别：0为女性，1为男性
+	SpriteID       int32           // 角色模型资源编号
+	AvatarID       int32           // 头像编号
+	HairID         int32           // 发型装饰编号
+	Title          string          // 头顶称号显示名称
+	TitleID        int32           // 当前佩戴称号编号
+	TitleBonus     CombatStats     // 当前佩戴称号附带的属性加成
+	UnlockedTitles map[int32]int64 // 已解锁称号编号与获得时间戳
+	RealmBadge     int8            // 境界神徽：9「神」，10「帝」，13「天」
+	Reincarnation  int8            // 转生阶数
+
+	// 当前即时生存状态
+	HP int32 // 当前生命值
+	MP int32 // 当前法力值
+	SP int16 // 当前怒气值
+
+	// 缓存战斗总属性
+	TotalStats CombatStats // 当前角色全套计算后的完整战斗属性缓存
+
+	// 等级历程
+	Level        int8  // 当前等级
+	Exp          int64 // 当前经验值
+	NextLevelExp int64 // 升下一级所需经验
+
+	// 空间坐标
+	MapID        int32 // 所在场景编号
+	X            int16 // 坐标 X
+	Y            int16 // 坐标 Y
+	Direction    int16 // 朝向
+	MountVisible bool  // 坐骑是否在大地图显示外显
+
+	// 裸装属性与五维方案
+	Build DualBuild // 双心法五维加点方案
+
+	// 容器系统
+	Bag         *Inventory // 随身背包
+	Equipment   *Inventory // 已穿装备栏
+	Storage     *Inventory // 随身仓库
+	EssenceSlot *Inventory // 魔精槽位
+
+	// 伴随与外显
+	Pets         []*Pet       // 宠物列表
+	ActivePet    *Pet         // 出战宠物
+	Mounts       []*Mount     // 坐骑列表
+	CurrentMount *Mount       // 当前坐骑
+	Soul         *MartialSoul // 觉醒武魂
+	Wing         *Wing        // 羽翼翅膀
+
+	// 财富与日常模块
+	Wealth          Wealth                  // 银两储备与精力
+	Skills          SkillBook               // 技能招式书
+	LifeSkills      map[int32]int16         // 辅助生活技能等级（强身、冥想、炼药等）
+	Cultivations    CultivationLevel        // 角色攻防与抗性修炼等级
+	PetCultivations CultivationLevel        // 宠物攻防与抗性修炼等级
+	Quests          map[string]*PlayerQuest // 任务状态记录表
+	AutoHeal        AutoHealConfig          // 挂机自动吃药
+	AutoBattle      bool                    // 是否开启挂机自动战斗
+	Config          ClientGameConfig        // 客户端系统偏好设置
+	PK              PKSystem                // PK 模式与红名
+	Team            TeamInfo                // 组队与跟随
+	Social          SocialInfo              // 社交与帮派
+
+	// 战斗状态机
+	State BattleState `json:"-"`
+
+	// 扩展组件
+	Modifiers  []StatModifier `json:"-"` // 属性加成修饰器集合
+	Components map[string]any // 万能组件池
+	ExtData    map[string]any // 临时扩展数据
+}
+
+// ExperienceRequiredForLevel 计算角色升到下一级所需的标准经验值
+func ExperienceRequiredForLevel(level int) int64 {
+	if level < 1 || level >= 120 {
+		return 0
+	}
+	return int64(100 * level * level)
+}
+
+// NewPlayer 初始化 1 级新角色
+func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, name string, sectID int16, gender int8, spriteID int32) *Player {
+	sectCode := int8(sectID / 10)
+	raceCode := int8(sectID % 10)
+
+	p := &Player{
+		Conn:      conn,
+		AccountID: accountID,
+		SlotIndex: slotIndex,
+		Revision:      1,
+		CharID:        charID,
+		Name:          name,
+		AccountStatus: 0,
+		CreateTime:    1700000000000,
+		SectID:        sectID,
+		SectCode:      sectCode,
+		RaceCode:      raceCode,
+		Gender:        gender,
+		SpriteID:      spriteID,
+		HairID:        spriteID,
+		Title:         "新秀",
+		TitleID:       1001,
+		TitleBonus:    CombatStats{MaxHP: 50},
+		UnlockedTitles: map[int32]int64{
+			1001: 1700000000,
+		},
+		RealmBadge:   9,
+		Level:        1,
+		Exp:          0,
+		NextLevelExp: ExperienceRequiredForLevel(1),
+		MapID:        2,
+		X:            41,
+		Y:            40,
+		Direction:    2,
+		MountVisible: true,
+
+		Build: DualBuild{
+			BuildOne: StatPoints{
+				Strength:         0,
+				Defense:          0,
+				Vitality:         0,
+				Intellect:        0,
+				Agility:          0,
+				UnassignedPoints: 5,
+			},
+			SpecUnlocked: false,
+		},
+
+		Bag:         NewInventory("随身背包", 40),
+		Equipment:   NewInventory("已穿装备", 16),
+		Storage:     NewInventory("随身仓库", 60),
+		EssenceSlot: NewInventory("魔精镶嵌槽", 8),
+
+		Pets:   make([]*Pet, 0),
+		Mounts: make([]*Mount, 0),
+
+		Wealth: Wealth{
+			SilverCoins:       1000,
+			ReserveCoins:      5000,
+			ImmortalCrystals:  0,
+			RechargePoints:    0,
+			Cultivation:       0,
+			Stamina:           100,
+			MaxStamina:        100,
+			VitalityEnergy:    100,
+			MaxVitalityEnergy: 100,
+			SectContribution:  0,
+			GuildContribution: 0,
+			Popularity:        100,
+			ChivalryPoints:    0,
+			ArenaPoints:       0,
+		},
+
+		Skills: SkillBook{
+			Skills: make(map[int32]*LearnedSkill),
+		},
+		LifeSkills: make(map[int32]int16),
+		Quests:     make(map[string]*PlayerQuest),
+
+		AutoHeal: AutoHealConfig{
+			Enabled:     true,
+			HPThreshold: 30,
+			MPThreshold: 20,
+		},
+		AutoBattle: false,
+		Config: ClientGameConfig{
+			EnableMusic:      true,
+			EnableSFX:        true,
+			ReceiveWorldChat: true,
+		},
+		PK: PKSystem{
+			Mode:    0,
+			PKValue: 0,
+		},
+		Social: SocialInfo{
+			Friends:   make([]int32, 0),
+			Blacklist: make([]int32, 0),
+		},
+
+		Components: make(map[string]any),
+		ExtData:    make(map[string]any),
+	}
+
+	p.RegisterModifier(p.Equipment)
+	p.RegisterModifier(p.EssenceSlot)
+
+	// 计算全量属性并初始化即时生存指标
+	p.RecalculateStats()
+	p.HP = p.TotalStats.MaxHP
+	p.MP = p.TotalStats.MaxMP
+	p.SP = 0
+
+	return p
+}
+
+// AllocatePoints 对应天问协议 1128 加点请求：校验并向指定心法方案分配潜能点
+func (p *Player) AllocatePoints(spec int8, str, def, vit, intel, agi int16) error {
+	totalCost := str + def + vit + intel + agi
+	if totalCost <= 0 {
+		return errors.New("分配点数必须大于零")
+	}
+
+	if spec == 1 && !p.Build.SpecUnlocked {
+		return errors.New("第二套心法方案尚未解锁")
+	}
+
+	targetBuild := &p.Build.BuildOne
+	if spec == 1 {
+		targetBuild = &p.Build.BuildTwo
+	}
+
+	if targetBuild.UnassignedPoints < totalCost {
+		return fmt.Errorf("潜能点不足，当前剩余: %d，请求分配: %d", targetBuild.UnassignedPoints, totalCost)
+	}
+
+	targetBuild.UnassignedPoints -= totalCost
+	targetBuild.Strength += str
+	targetBuild.Defense += def
+	targetBuild.Vitality += vit
+	targetBuild.Intellect += intel
+	targetBuild.Agility += agi
+
+	p.RecalculateStats()
+	return nil
+}
+
+// LevelUp 角色升级处理：提升等级、发放潜能点、重算经验阈值并刷新气血法力
+func (p *Player) LevelUp() {
+	if p.Level >= 120 {
+		return
+	}
+	p.Level++
+	p.Build.BuildOne.UnassignedPoints += 5
+	if p.Build.SpecUnlocked {
+		p.Build.BuildTwo.UnassignedPoints += 5
+	}
+	p.NextLevelExp = ExperienceRequiredForLevel(int(p.Level))
+
+	p.RecalculateStats()
+	p.HP = p.TotalStats.MaxHP
+	p.MP = p.TotalStats.MaxMP
+
+	log.Printf("[Player] 角色 %s 升级至 %d 级，获得 5 点自由潜能点", p.Name, p.Level)
+}
+
+func (p *Player) SectName() string {
+	return SectName(p.SectCode)
+}
+
+func (p *Player) RaceName() string {
+	return RaceName(p.RaceCode)
+}
+
+func (p *Player) RegisterModifier(mod StatModifier) {
+	if mod != nil {
+		p.Modifiers = append(p.Modifiers, mod)
+	}
+}
+
+// ReincarnationDescription 返回转世阶数的展示文本
+func (p *Player) ReincarnationDescription() string {
+	switch p.Reincarnation {
+	case 0:
+		return "未转世"
+	case 1:
+		return "一转破凡"
+	case 2:
+		return "二转伏魔"
+	case 3:
+		return "三转飞仙"
+	default:
+		return fmt.Sprintf("%d转金仙", p.Reincarnation)
+	}
+}
+
+// RecalculateStats 刷新角色全维战斗攻防属性，重算缓存并校正气血与法力上限
+func (p *Player) RecalculateStats() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.TotalStats = p.GetTotalStats()
+
+	if p.HP > p.TotalStats.MaxHP || p.HP == 0 {
+		p.HP = p.TotalStats.MaxHP
+	}
+	if p.MP > p.TotalStats.MaxMP || p.MP == 0 {
+		p.MP = p.TotalStats.MaxMP
+	}
+	if p.SP > p.TotalStats.MaxSP {
+		p.SP = p.TotalStats.MaxSP
+	}
+}
+
+// GetTotalStats 计算并返回角色当前的最终完整战斗攻防数值
+func (p *Player) GetTotalStats() CombatStats {
+	// 汇总已穿装备所附带的五维点数加成并同步至方案面板
+	if p.Equipment != nil {
+		p.Build.EquipmentBonus = p.Equipment.GetBonusPoints()
+	}
+
+	// 以种族专属成长加点为基础基底
+	total := p.Build.GetBonusStats(p.RaceCode, p.Level)
+
+	// 累加外挂修饰器（已穿装备、魔精槽等）
+	for _, mod := range p.Modifiers {
+		if mod != nil {
+			total.Add(mod.GetBonusStats())
+		}
+	}
+
+	if p.Soul != nil {
+		total.Add(p.Soul.GetBonusStats())
+	}
+
+	if p.Wing != nil {
+		total.Add(p.Wing.GetBonusStats())
+	}
+
+	if p.CurrentMount != nil {
+		total.Add(p.CurrentMount.GetBonusStats())
+	}
+
+	// 累加当前佩戴称号属性加成
+	total.Add(p.TitleBonus)
+
+	// 累加角色修炼属性加成
+	total.Add(p.Cultivations.GetBonusStats())
+
+	// 累加招式技能被动常驻攻防与暴击加成
+	for _, skill := range p.Skills.Skills {
+		if skill != nil {
+			total.Add(skill.BonusStats)
+		}
+	}
+
+	// 辅助生活技能加成：强身术提升气血百分比，冥想术提升法力上限
+	if fitnessLvl, ok := p.LifeSkills[LifeSkillFitness]; ok && fitnessLvl > 0 {
+		rate := float64(fitnessLvl) * 0.01
+		total.MaxHP += int32(math.Round(float64(total.MaxHP) * rate))
+	}
+	if medLvl, ok := p.LifeSkills[LifeSkillMeditation]; ok && medLvl > 0 {
+		total.MaxMP += int32(medLvl) * 20
+	}
+
+	// 汇总装备与被动技能附带的百分比生命与法力加成
+	if total.MaxHPPercent > 0 {
+		total.MaxHP += int32(math.Round(float64(total.MaxHP) * float64(total.MaxHPPercent) / 10000.0))
+	}
+	if total.MaxMPPercent > 0 {
+		total.MaxMP += int32(math.Round(float64(total.MaxMP) * float64(total.MaxMPPercent) / 10000.0))
+	}
+
+	return total
+}
+
+// FormatAttributeTabStrings 严格遵守天问官方客户端人物属性面板（Screen 8 Element 8005）
+// 的排版格式，生成基础、攻防、元素、高级四大页签的多行定界展示字符串
+func (p *Player) FormatAttributeTabStrings() []string {
+	stats := p.TotalStats
+	if stats.MaxHP == 0 {
+		stats = p.GetTotalStats()
+	}
+
+	tab0 := fmt.Sprintf("0*0等级：%d_称号：%s_生命：%d/%d_法力：%d/%d_怒气：%d/%d_转世：%s_升级经验：%d_实际经验：%d",
+		p.Level,
+		p.Title,
+		p.HP, stats.MaxHP,
+		p.MP, stats.MaxMP,
+		p.SP, stats.MaxSP,
+		p.ReincarnationDescription(),
+		p.NextLevelExp,
+		p.Exp,
+	)
+
+	tab1 := fmt.Sprintf("1*0攻击：%d_法攻：%d_防御：%d_法防：%d_速度：%d_命中：%d_闪躲：%d_物暴几率：%.1f%%_法暴几率：%.1f%%",
+		stats.PhysAtk,
+		stats.MagAtk,
+		stats.PhysDef,
+		stats.MagDef,
+		stats.Speed,
+		stats.Hit,
+		stats.Dodge,
+		float64(stats.PhysCrit)/100.0,
+		float64(stats.MagCrit)/100.0,
+	)
+
+	tab2 := fmt.Sprintf("2*0雷暴几率：%d%%_风暴几率：%d%%_火暴几率：%d%%_水暴几率：%d%%_土暴几率：%d%%",
+		stats.LightningCrit,
+		stats.WindCrit,
+		stats.FireCrit,
+		stats.WaterCrit,
+		stats.EarthCrit,
+	)
+
+	tab3 := fmt.Sprintf("3*0银两：%d_储备金：%d_充值积分：%d_仙晶：%d_修为：%d_体力：%d/%d_活力：%d/%d_门贡：%d_人气(功德)：%d_PK值：%d_配偶：%s_帮派：%s_家族：%s_曾用名：%s",
+		p.Wealth.SilverCoins,
+		p.Wealth.ReserveCoins,
+		p.Wealth.RechargePoints,
+		p.Wealth.ImmortalCrystals,
+		p.Wealth.Cultivation,
+		p.Wealth.Stamina, p.Wealth.MaxStamina,
+		p.Wealth.VitalityEnergy, p.Wealth.MaxVitalityEnergy,
+		p.Wealth.SectContribution,
+		p.Wealth.Popularity,
+		p.PK.PKValue,
+		p.Social.Spouse,
+		p.Social.GuildName,
+		p.Social.FamilyName,
+		p.Social.PreviousName,
+	)
+
+	return []string{tab0, tab1, tab2, tab3}
+}
+
+// ToCombatUnit 将玩家转换为通用战场参战单位
+func (p *Player) ToCombatUnit(unitID int32) *CombatUnit {
+	stats := p.TotalStats
+	if stats.MaxHP == 0 {
+		stats = p.GetTotalStats()
+	}
+	return &CombatUnit{
+		UnitID:            unitID,
+		EntityID:          p.CharID,
+		EntityType:        0,
+		Name:              p.Name,
+		Level:             p.Level,
+		IsEnemy:           false,
+		Position:          int16(unitID),
+		HP:                p.HP,
+		MP:                p.MP,
+		SP:                p.SP,
+		Stats:             stats,
+		IsAlive:           p.HP > 0,
+		IsDefending:       false,
+		CanCastSkill:      true,
+		CanPhysicalAttack: true,
+		CanUseItem:        true,
+		IsConfused:        false,
+		GhostCountdown:    0,
+		Buffs:             make([]CombatBuff, 0),
+		SkillIDs:          make([]int32, 0),
+	}
+}
+
+// ToCombatUnit 将宠物转换为通用战场参战单位
+func (pet *Pet) ToCombatUnit(unitID int32) *CombatUnit {
+	return &CombatUnit{
+		UnitID:            unitID,
+		EntityID:          pet.PetID,
+		EntityType:        1,
+		Name:              pet.Name,
+		Level:             pet.Level,
+		IsEnemy:           false,
+		Position:          int16(unitID),
+		HP:                pet.HP,
+		MP:                pet.MP,
+		SP:                pet.Stats.MaxSP,
+		Stats:             pet.Stats,
+		IsAlive:           pet.HP > 0,
+		IsDefending:       false,
+		CanCastSkill:      true,
+		CanPhysicalAttack: true,
+		CanUseItem:        true,
+		IsConfused:        false,
+		GhostCountdown:    0,
+		Buffs:             make([]CombatBuff, 0),
+		SkillIDs:          pet.SkillIDs,
+	}
+}
+
+// PlayerManager 在线玩家连接池与顶号管理器
+type PlayerManager struct {
+	mu      sync.RWMutex
+	players map[int64]*Player
+}
+
+var OnlinePlayers = &PlayerManager{
+	players: make(map[int64]*Player),
+}
+
+func (pm *PlayerManager) OnPlayerLogin(accountID int64, newPlayer *Player) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+
+	if oldPlayer, exists := pm.players[accountID]; exists {
+		log.Printf("[PlayerManager] 账号 %d 触发顶号，强制断开旧连接: %s", accountID, oldPlayer.Conn.RemoteAddr())
+		_ = oldPlayer.Conn.Close()
+	}
+
+	pm.players[accountID] = newPlayer
+	log.Printf("[PlayerManager] 账号 %d (%s, %s-%s, 等级: %d) 成功上线",
+		accountID, newPlayer.Name, newPlayer.RaceName(), newPlayer.SectName(), newPlayer.Level)
+}
+
+func (pm *PlayerManager) OnPlayerLogout(accountID int64) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	delete(pm.players, accountID)
+	log.Printf("[PlayerManager] 账号 %d 已从在线列表中注销", accountID)
+}
+
+func (pm *PlayerManager) GetPlayer(accountID int64) (*Player, bool) {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	p, ok := pm.players[accountID]
+	return p, ok
+}
