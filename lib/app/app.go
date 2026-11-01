@@ -2,6 +2,7 @@ package app
 
 import (
 	"log"
+	"tw_wind/config"
 	"tw_wind/lib/storage"
 	"tw_wind/lib/user"
 )
@@ -12,6 +13,12 @@ var GlobalStore storage.Store
 // Run 启动天问核心服务端引擎并装载通信与持久化模块
 func Run() error {
 	log.Println("服务端启动中...")
+
+	// 初始化技能配置表
+	if err := config.InitSkills(); err != nil {
+		log.Printf("[SkillConfig] 初始化技能配置表警告: %v", err)
+	}
+	SyncCatalogFromConfig()
 
 	store, err := storage.OpenSQLite("data/tianwen.db")
 	if err != nil {

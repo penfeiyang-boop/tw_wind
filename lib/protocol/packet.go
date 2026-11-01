@@ -26,15 +26,28 @@ const (
 	OpClientLogin     = 1090 // 客户端标准账号密码登录请求
 	OpQueryLogin      = 1067 // 客户端次级登录或凭据校验请求
 	OpCreateCharacter = 1001 // 客户端请求创建新角色
-	OpMovement        = 1005 // 角色大地图行走与坐标同步
-	OpPlayerBaseData  = 1006 // 角色基础核心数据与生命能量下发
-	OpSelectCharacter = 1081 // 选定角色并请求踏入游戏世界
-	OpCharacterList   = 1080 // 推送账号名下已有角色列表
-	OpOpenCreationUI  = 1082 // 引导客户端打开创角初始界面
-	OpMapInfo         = 1110 // 下发所在地图场景编号与地界名称
-	OpAllocatePoints  = 1128 // 角色分配自由潜能点
-	OpHeartbeat       = 1074 // 网络心跳对时保活
-	OpSystemNotice    = 1044 // 顶部或浮屏系统公告通知
+	OpMovement          = 1005 // 角色大地图行走与坐标同步
+	OpPlayerBaseData    = 1006 // 角色基础核心数据与生命能量下发
+	OpCameraAnchor      = 1010 // 相机锚点、视角聚焦及黑屏解除协议
+	OpSelectCharacter   = 1081 // 选定角色并请求踏入游戏世界
+	OpCharacterList     = 1080 // 推送账号名下已有角色列表
+	OpOpenCreationUI    = 1082 // 引导客户端打开创角初始界面
+	OpMapInfo           = 1110 // 下发所在地图场景编号与地界名称
+	OpSkillPacket       = 1103 // 技能系统及招式配置协议
+	OpMapPortals        = 1126 // 场景传送阵下发协议
+	OpAllocatePoints    = 1128 // 角色分配自由潜能点
+	OpManualLevelUp     = 1129 // 角色手动突破升级协议
+	OpMapAssets         = 1407 // 地图图元矩阵与网格资产下发协议
+	OpAnnouncementResp  = 1527 // 系统公告与传音回应协议
+	OpAnnouncementQuery = 1528 // 客户端公告与信道查询请求协议
+	OpHeartbeat         = 1074 // 网络心跳对时保活
+	OpSystemNotice      = 1044 // 顶部或浮屏系统公告通知
+	OpUIForm            = 1608 // 动态 UI 窗体交互与组件状态协议
+	OpSectDescription   = 1602 // 门派说明与加点方向介绍查询
+	OpAppearance        = 1603 // 角色装备外观、武器及羽翼图层下发
+	OpSceneResource     = 1617 // 场景通行边界与过场跳点查询协议
+	OpNPCData           = 2030 // 场景常驻 NPC 部署与外显装配
+	OpUITextInjector    = 2500 // UI 界面文本与排版动态注入协议
 )
 
 // Element 单个 TLV 数据单元，封装标签类型与真实数值
@@ -112,6 +125,25 @@ func (p *Packet) GetInt(index int) (int32, bool) {
 	}
 	v, ok := p.Elements[index].Value.(int32)
 	return v, ok
+}
+
+// GetInteger 获取指定下标的数值并统一转换为 64 位整数，自适应兼容 Byte、Short 与 Int 等整型标签
+func (p *Packet) GetInteger(index int) (int64, bool) {
+	if index < 0 || index >= len(p.Elements) {
+		return 0, false
+	}
+	switch v := p.Elements[index].Value.(type) {
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	default:
+		return 0, false
+	}
 }
 
 // GetString 获取指定索引处的字符串值

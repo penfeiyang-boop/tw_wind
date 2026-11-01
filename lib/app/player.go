@@ -70,8 +70,12 @@ func SectName(sect int8) string {
 }
 
 // SectDescription 门派背景与推荐加点说明
-func SectDescription(sect int8) string {
-	switch sect {
+func SectDescription(sect int) string {
+	code := sect / 10
+	if code == 0 {
+		code = sect
+	}
+	switch int8(code) {
 	case SectWushuang:
 		return "无双善使枪术，推荐加点：力量、防御、体力"
 	case SectYingwu:
