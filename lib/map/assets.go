@@ -3,6 +3,7 @@ package tw_map
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 )
 
 // createStoredZip 构建符合 J2ME 客户端解压规格的 STORE 模式二进制 ZIP 数据块
@@ -21,7 +22,8 @@ func createStoredZip(filename string, payload []byte) []byte {
 	buf[4] = 20
 	buf[5] = 0
 
-	// STORE 模式下压缩前后尺寸一致
+	// STORE 模式写入 CRC32 与未压缩长度
+	binary.LittleEndian.PutUint32(buf[14:18], crc32.ChecksumIEEE(payload))
 	pLen := uint32(len(payload))
 	binary.LittleEndian.PutUint32(buf[18:22], pLen)
 	binary.LittleEndian.PutUint32(buf[22:26], pLen)

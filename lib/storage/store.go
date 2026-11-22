@@ -3,9 +3,11 @@ package storage
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"io"
+	"strings"
 )
 
 var (
@@ -109,6 +111,33 @@ func HashPassword(password, salt string) string {
 
 // VerifyPassword 校验明文密码与加盐散列值是否吻合
 func VerifyPassword(password, salt, expectedHash string) bool {
-	return HashPassword(password, salt) == expectedHash
+	computed := HashPassword(password, salt)
+	return subtle.ConstantTimeCompare([]byte(computed), []byte(expectedHash)) == 1
+}
+
+// HashSecurityPassword 使用随机盐值与 SHA-256 摘要生成二级安全锁存储串（空字符串直接清除保护）
+func HashSecurityPassword(secPwd string) (string, error) {
+	trimmed := strings.TrimSpace(secPwd)
+	if trimmed == "" {
+		return "", nil
+	}
+	salt, err := GenerateSalt(16)
+	if err != nil {
+		return "", err
+	}
+	return salt + ":" + HashPassword(trimmed, salt), nil
+}
+
+// VerifySecurityPassword 校验明文二级安全锁密码与数据库存储散列串是否一致
+func VerifySecurityPassword(plain, stored string) bool {
+	stored = strings.TrimSpace(stored)
+	if stored == "" {
+		return false
+	}
+	parts := strings.SplitN(stored, ":", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	return VerifyPassword(strings.TrimSpace(plain), parts[0], parts[1])
 }
 

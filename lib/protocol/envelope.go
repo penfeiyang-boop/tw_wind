@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 )
 
@@ -56,6 +57,7 @@ func ParseHTTPEnvelope(body []byte) (HTTPEnvelope, error) {
 // PackHTTPEnvelope 将一个或多个业务封包封装为符合天问官方规范的二进制 HTTP 信封
 func PackHTTPEnvelope(session, counter uint32, packets ...*Packet) ([]byte, error) {
 	payloadBuf := new(bytes.Buffer)
+	pktCount := 0
 	for _, pkt := range packets {
 		if pkt == nil {
 			continue
@@ -64,6 +66,9 @@ func PackHTTPEnvelope(session, counter uint32, packets ...*Packet) ([]byte, erro
 		if err != nil {
 			return nil, err
 		}
+		if 2+len(data) > math.MaxUint16 {
+			return nil, fmt.Errorf("envelope sub-packet too long: %d", 2+len(data))
+		}
 		frameLen := uint16(2 + len(data))
 		if err := binary.Write(payloadBuf, binary.BigEndian, frameLen); err != nil {
 			return nil, err
@@ -71,9 +76,16 @@ func PackHTTPEnvelope(session, counter uint32, packets ...*Packet) ([]byte, erro
 		if _, err := payloadBuf.Write(data); err != nil {
 			return nil, err
 		}
+		pktCount++
 	}
 
+	if pktCount > 255 {
+		return nil, fmt.Errorf("envelope packet count exceeds byte limit: %d", pktCount)
+	}
 	payloadBytes := payloadBuf.Bytes()
+	if 9+len(payloadBytes) > math.MaxUint16 {
+		return nil, fmt.Errorf("envelope payload exceeds uint16 limit: %d", 9+len(payloadBytes))
+	}
 	declared := uint16(9 + len(payloadBytes))
 
 	buf := new(bytes.Buffer)
@@ -86,7 +98,7 @@ func PackHTTPEnvelope(session, counter uint32, packets ...*Packet) ([]byte, erro
 	if err := binary.Write(buf, binary.BigEndian, counter); err != nil {
 		return nil, err
 	}
-	if err := buf.WriteByte(byte(len(packets))); err != nil {
+	if err := buf.WriteByte(byte(pktCount)); err != nil {
 		return nil, err
 	}
 	if _, err := buf.Write(payloadBytes); err != nil {

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	"tw_wind/config"
 	"tw_wind/lib/protocol"
 )
 
@@ -47,27 +48,37 @@ func (s *GameSession) ensureCharacterSkills() bool {
 	if p.Skills.Skills == nil {
 		p.Skills.Skills = make(map[int32]*LearnedSkill)
 	}
-	if len(p.Skills.Skills) > 0 {
-		return false
-	}
 
 	sect := int(p.SectCode)
 	if sect < 1 || sect > 8 {
 		sect = int(SectShushan)
 	}
 	defaults := DefaultLearnedSkillsForSect(sect)
+	changed := false
 	for _, sk := range defaults {
-		p.Skills.Skills[sk.SkillID] = sk
+		if _, exists := p.Skills.Skills[sk.SkillID]; !exists {
+			foundByName := false
+			for _, existing := range p.Skills.Skills {
+				if existing != nil && existing.Name == sk.Name {
+					foundByName = true
+					break
+				}
+			}
+			if !foundByName {
+				p.Skills.Skills[sk.SkillID] = sk
+				changed = true
+			}
+		}
 	}
 
-	if GlobalStore != nil {
+	if changed && GlobalStore != nil {
 		if rec, err := p.ToRecord(); err == nil {
 			if err := GlobalStore.SaveCharacter(rec); err == nil {
 				p.Revision = rec.Revision
 			}
 		}
 	}
-	return true
+	return changed
 }
 
 // characterSkillDisplayRows 获取指定门派、标签与分页下的完整视图数据
@@ -137,43 +148,56 @@ func (s *GameSession) sendCharacterSkillList() {
 	}
 
 	records := make([]fullSkillRecord, 0)
-	catalogRows := SkillListRows(sect, SkillListTabMenJi, 0)
-	for idx, cat := range catalogRows {
-		clientID := ResolveSkillClientID(sect, SkillListTabMenJi, 0, idx, cat.Name)
-		lvl := int16(1)
-		autoCast := false
-		if sk, ok := s.player.Skills.Skills[clientID]; ok {
-			lvl = sk.Level
-			autoCast = sk.AutoCast
-		} else {
-			for _, skVal := range s.player.Skills.Skills {
-				if skVal.Name == cat.Name {
-					lvl = skVal.Level
-					autoCast = skVal.AutoCast
-					break
+	pageCount := SkillListPageCount(sect, SkillListTabMenJi)
+	for page := 0; page < pageCount; page++ {
+		catalogRows := SkillListRows(sect, SkillListTabMenJi, page)
+		for idx, cat := range catalogRows {
+			clientID := ResolveSkillClientID(sect, SkillListTabMenJi, page, idx, cat.Name)
+			lvl := int16(1)
+			autoCast := false
+			if sk, ok := s.player.Skills.Skills[clientID]; ok {
+				lvl = sk.Level
+				autoCast = sk.AutoCast
+			} else {
+				for _, skVal := range s.player.Skills.Skills {
+					if skVal.Name == cat.Name {
+						lvl = skVal.Level
+						autoCast = skVal.AutoCast
+						break
+					}
 				}
 			}
-		}
 
-		kind := int8(21)
-		group := int8(0)
-		if cat.CanToggle {
-			group = 1
-			kind = 11
-		}
+			kind := int8(21)
+			group := int8(0)
+			cost := int32(1202)
+			if cat.CanToggle {
+				group = 1
+				kind = 11
+			}
+			if logic := config.GetSkillLogic(cat.Name); logic != nil {
+				if logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf || (logic.Buff != nil && logic.Formula.EffectType == 0) {
+					group = 1
+				}
+				kind = config.DetermineSkillKind(logic)
+				if logic.CostMP > 0 {
+					cost = logic.CostMP*10 + 2
+				}
+			}
 
-		records = append(records, fullSkillRecord{
-			name:         cat.ShownName(),
-			clientID:     clientID,
-			level:        lvl,
-			iconID:       cat.IconID,
-			resourceType: 0,
-			cost:         1202,
-			category:     6,
-			kind:         kind,
-			autoCast:     autoCast,
-			group:        group,
-		})
+			records = append(records, fullSkillRecord{
+				name:         cat.ShownName(),
+				clientID:     clientID,
+				level:        lvl,
+				iconID:       cat.IconID,
+				resourceType: 0,
+				cost:         cost,
+				category:     6,
+				kind:         kind,
+				autoCast:     autoCast,
+				group:        group,
+			})
+		}
 	}
 
 	appendSkill := func(pkt *protocol.Packet, rec fullSkillRecord) {
@@ -437,13 +461,22 @@ func (s *GameSession) toggleSkillSwitch(skillName string) {
 				sk.AutoCast = (sk.Name == s.activeToggleSkill)
 			}
 		}
-		if GlobalStore != nil {
-			if rec, err := s.player.ToRecord(); err == nil {
-				_ = GlobalStore.SaveCharacter(rec)
-			}
-		}
+		_ = s.SavePlayer()
 	}
 	s.sendCharacterSkillList()
+	if s.battle != nil && s.battle.active && s.activeToggleSkill != "" {
+		if s.battle.spar != nil {
+			if logic := config.GetSkillLogic(s.activeToggleSkill); logic != nil {
+				lvl, _ := s.LookupLearnedSkillLevel(s.activeToggleSkill, logic.ClientID)
+				if lvl <= 0 {
+					lvl = 1
+				}
+				s.battle.spar.ApplyToggleSkill(s, s.activeToggleSkill, logic, lvl)
+			}
+		} else {
+			s.applyStartOfBattleToggleSkill()
+		}
+	}
 }
 
 // upgradeSkill 为指定技能提升等级
@@ -480,13 +513,7 @@ func (s *GameSession) upgradeSkill(skillName string, addLevel, maxLevel int16) {
 		target.Level = maxLevel
 	}
 
-	if GlobalStore != nil {
-		if rec, err := s.player.ToRecord(); err == nil {
-			if err := GlobalStore.SaveCharacter(rec); err == nil {
-				s.player.Revision = rec.Revision
-			}
-		}
-	}
+	_ = s.SavePlayer()
 
 	s.sendCharacterSkillList()
 	s.SendSystemNotice(fmt.Sprintf("招式【%s】研习精进，已提升至 %d 级！", skillName, target.Level))
@@ -523,13 +550,7 @@ func (s *GameSession) upgradeSkillToMax(skillName string, maxLevel int16) {
 
 	target.Level = maxLevel
 
-	if GlobalStore != nil {
-		if rec, err := s.player.ToRecord(); err == nil {
-			if err := GlobalStore.SaveCharacter(rec); err == nil {
-				s.player.Revision = rec.Revision
-			}
-		}
-	}
+	_ = s.SavePlayer()
 
 	s.sendCharacterSkillList()
 	s.SendSystemNotice(fmt.Sprintf("招式【%s】已领悟至大圆满（%d级）！", skillName, maxLevel))
@@ -620,34 +641,78 @@ func (s *GameSession) handleSkillActionLeftClick() {
 	}
 }
 
-// handleSkillAutoToggle 响应客户端招式自动施放勾选（OpCode 1103 SubCmd 12）
+// handleSkillAutoToggle 响应客户端招式自动施放勾选（OpCode 1103 SubCmd 12/13）
 func (s *GameSession) handleSkillAutoToggle(pkt *protocol.Packet) {
 	if len(pkt.Elements) < 3 {
 		return
 	}
-	clientID, ok1 := pkt.GetInteger(1)
-	enabledVal, ok2 := pkt.GetInteger(2)
+	subCmd, _ := pkt.GetInteger(0)
+	var clientID int64
+	var enabledVal int64
+	var ok1, ok2 bool
+	if subCmd == 13 && len(pkt.Elements) >= 4 {
+		clientID, ok1 = pkt.GetInteger(2)
+		enabledVal, ok2 = pkt.GetInteger(3)
+	} else {
+		clientID, ok1 = pkt.GetInteger(1)
+		enabledVal, ok2 = pkt.GetInteger(2)
+	}
 	if !ok1 || !ok2 {
 		return
 	}
 
+	s.ensureCharacterSkills()
 	enabled := enabledVal == 1
+	cid := int32(clientID)
+
+	var target *LearnedSkill
 	if s.player != nil && s.player.Skills.Skills != nil {
-		if sk, ok := s.player.Skills.Skills[int32(clientID)]; ok {
-			sk.AutoCast = enabled
-			if GlobalStore != nil {
-				if rec, err := s.player.ToRecord(); err == nil {
-					_ = GlobalStore.SaveCharacter(rec)
+		if sk, ok := s.player.Skills.Skills[cid]; ok {
+			target = sk
+		} else if logic := config.GetSkillLogicByID(cid); logic != nil {
+			for _, sk := range s.player.Skills.Skills {
+				if sk != nil && sk.Name == logic.Name {
+					target = sk
+					break
 				}
 			}
+		}
+
+		if target != nil {
+			if IsSkillToggleable(target.Name) {
+				if enabled {
+					s.activeToggleSkill = target.Name
+				} else if s.activeToggleSkill == target.Name {
+					s.activeToggleSkill = ""
+				}
+				for _, sk := range s.player.Skills.Skills {
+					if sk != nil && IsSkillToggleable(sk.Name) {
+						sk.AutoCast = (sk.Name == s.activeToggleSkill)
+					}
+				}
+			} else {
+				if enabled {
+					for _, sk := range s.player.Skills.Skills {
+						if sk != nil && !IsSkillToggleable(sk.Name) {
+							sk.AutoCast = false
+						}
+					}
+				}
+				target.AutoCast = enabled
+			}
+			_ = s.SavePlayer()
 		}
 	}
 
 	resp := protocol.NewPacket(protocol.OpSkillPacket)
 	resp.AddByte(12)
-	resp.AddInt(int32(clientID))
+	resp.AddInt(cid)
 	resp.AddByte(int8(enabledVal))
 	_ = s.SendPacket(resp)
+
+	if s.battle != nil && s.battle.active {
+		s.onBattleAutoSkillUpdated(cid, enabled)
+	}
 }
 
 // handleSkillPacket 分发技能相关网络封包（OpCode 1103）
@@ -665,7 +730,7 @@ func (s *GameSession) handleSkillPacket(pkt *protocol.Packet) {
 	}
 
 	switch subCmd {
-	case 12:
+	case 12, 13:
 		s.handleSkillAutoToggle(pkt)
 	case 15:
 		s.openSkillPage()

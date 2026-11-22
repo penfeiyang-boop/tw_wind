@@ -249,8 +249,12 @@ func (s *SQLiteStore) UpdateAccountStatus(accountID int64, status int8) error {
 
 // SetSecurityPassword 设置或更新账号的二级安全锁密码
 func (s *SQLiteStore) SetSecurityPassword(accountID int64, secPwd string) error {
+	hashed, err := HashSecurityPassword(secPwd)
+	if err != nil {
+		return err
+	}
 	query := `UPDATE accounts SET security_password = ? WHERE account_id = ?`
-	res, err := s.db.Exec(query, strings.TrimSpace(secPwd), accountID)
+	res, err := s.db.Exec(query, hashed, accountID)
 	if err != nil {
 		return err
 	}
@@ -403,6 +407,9 @@ func (s *SQLiteStore) CreateCharacter(accountID int64, slotIndex int8, rec *Char
 
 // SaveCharacter 保存并更新角色的全部属性状态与数据快照
 func (s *SQLiteStore) SaveCharacter(rec *CharacterRecord) error {
+	if s == nil || s.db == nil {
+		return ErrNotFound
+	}
 	now := time.Now().UnixMilli()
 	query := `
 	UPDATE characters SET

@@ -9,6 +9,22 @@ import (
 func (p *Player) ToRecord() (*storage.CharacterRecord, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.Bag != nil {
+		p.Bag.mu.RLock()
+		defer p.Bag.mu.RUnlock()
+	}
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		defer p.Equipment.mu.RUnlock()
+	}
+	if p.Storage != nil {
+		p.Storage.mu.RLock()
+		defer p.Storage.mu.RUnlock()
+	}
+	if p.EssenceSlot != nil {
+		p.EssenceSlot.mu.RLock()
+		defer p.EssenceSlot.mu.RUnlock()
+	}
 
 	data, err := json.Marshal(p)
 	if err != nil {
@@ -70,19 +86,30 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	p.HP = rec.HP
 	p.MP = rec.MP
 	p.SP = rec.SP
+	p.Wealth.SilverCoins = rec.SilverCoins
+	p.Wealth.ReserveCoins = rec.ReserveCoins
+	p.Wealth.ImmortalCrystals = rec.ImmortalCrystals
 	p.Revision = rec.Revision
 
 	if p.Bag == nil {
 		p.Bag = NewInventory("随身背包", 40)
+	} else if p.Bag.Slots == nil {
+		p.Bag.Slots = make(map[int16]*Item)
 	}
 	if p.Equipment == nil {
 		p.Equipment = NewInventory("已穿装备", 16)
+	} else if p.Equipment.Slots == nil {
+		p.Equipment.Slots = make(map[int16]*Item)
 	}
 	if p.Storage == nil {
 		p.Storage = NewInventory("随身仓库", 60)
+	} else if p.Storage.Slots == nil {
+		p.Storage.Slots = make(map[int16]*Item)
 	}
 	if p.EssenceSlot == nil {
 		p.EssenceSlot = NewInventory("魔精镶嵌槽", 8)
+	} else if p.EssenceSlot.Slots == nil {
+		p.EssenceSlot.Slots = make(map[int16]*Item)
 	}
 	if p.UnlockedTitles == nil {
 		p.UnlockedTitles = make(map[int32]int64)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 // TLV 数据标签类型常量定义
@@ -26,20 +27,26 @@ const (
 	OpClientLogin     = 1090 // 客户端标准账号密码登录请求
 	OpQueryLogin      = 1067 // 客户端次级登录或凭据校验请求
 	OpCreateCharacter = 1001 // 客户端请求创建新角色
-	OpMovement          = 1005 // 角色大地图行走与坐标同步
-	OpPlayerBaseData    = 1006 // 角色基础核心数据与生命能量下发
-	OpCameraAnchor      = 1010 // 相机锚点、视角聚焦及黑屏解除协议
-	OpSelectCharacter   = 1081 // 选定角色并请求踏入游戏世界
+	OpMovement              = 1005 // 角色大地图行走与坐标同步
+	OpPlayerBaseData        = 1006 // 角色基础核心数据与生命能量下发
+	OpCameraAnchor          = 1010 // 相机锚点、视角聚焦及黑屏解除协议
+	OpOtherPlayerAppearance = 1014 // 场景内其他角色外观信息同步与按需查询协议
+	OpSelectCharacter       = 1081 // 选定角色并请求踏入游戏世界
 	OpCharacterList     = 1080 // 推送账号名下已有角色列表
 	OpOpenCreationUI    = 1082 // 引导客户端打开创角初始界面
 	OpMapInfo           = 1110 // 下发所在地图场景编号与地界名称
 	OpSkillPacket       = 1103 // 技能系统及招式配置协议
 	OpMapPortals        = 1126 // 场景传送阵下发协议
+	OpPetData           = 1127 // 宠物与坐骑列表及属性面板协议
 	OpAllocatePoints    = 1128 // 角色分配自由潜能点
 	OpManualLevelUp     = 1129 // 角色手动突破升级协议
+	OpPetControl        = 1130 // 宠物与坐骑成长系数及跟随控制协议
+	OpMailPoll          = 1303 // 客户端邮件状态轮询协议
 	OpMapAssets         = 1407 // 地图图元矩阵与网格资产下发协议
+	OpMallPacket        = 1508 // 仙晶商城与贵宾商店交互协议
 	OpAnnouncementResp  = 1527 // 系统公告与传音回应协议
 	OpAnnouncementQuery = 1528 // 客户端公告与信道查询请求协议
+	OpActivityPoll      = 1529 // 客户端场景活动公告轮询协议
 	OpHeartbeat         = 1074 // 网络心跳对时保活
 	OpSystemNotice      = 1044 // 顶部或浮屏系统公告通知
 	OpUIForm            = 1608 // 动态 UI 窗体交互与组件状态协议
@@ -47,6 +54,20 @@ const (
 	OpAppearance        = 1603 // 角色装备外观、武器及羽翼图层下发
 	OpSceneResource     = 1617 // 场景通行边界与过场跳点查询协议
 	OpNPCData           = 2030 // 场景常驻 NPC 部署与外显装配
+	OpNPCInteract       = 2405 // NPC 交互点击与事件触发协议
+	OpNPCDialog         = 1176 // NPC 对话弹窗与确认提示协议
+	OpShopPacket        = 1033 // NPC 商店货单展示与购买协议
+	OpInventorySync     = 1008 // 背包物品与消耗品同步协议
+	OpInventoryAction   = 1009 // 物品穿戴、卸下、使用与背包操作协议
+	OpItemDetail        = 1032 // 装备与物品详细属性鉴赏展示协议
+	OpPlayerWealth      = 1017 // 角色财富与数值属性实时同步协议
+	OpBattleControl     = 1040 // 战斗回合状态流转与动画播放控制协议
+	OpBattleCommand     = 1041 // 客户端提交战斗回合操作指令协议
+	OpBattleAction      = 1042 // 战斗单位出手动作与受击光效协议
+	OpBattleUnit        = 1048 // 战场参战单位部署与模型属性下发协议
+	OpBattleEffect      = 1059 // 战斗伤害、治疗、资源变动与状态飘字协议
+	OpBattleInstant     = 1060 // 战斗开场常驻状态与技能冷却即时同步协议
+	OpSparPacket        = 1157 // 玩家面对面切磋请求与应答协议
 	OpUITextInjector    = 2500 // UI 界面文本与排版动态注入协议
 )
 
@@ -189,6 +210,9 @@ func (p *Packet) Encode() ([]byte, error) {
 			}
 		case string:
 			b := []byte(v)
+			if len(b) > math.MaxUint16 {
+				return nil, fmt.Errorf("string element too long: %d", len(b))
+			}
 			if err := binary.Write(buf, binary.BigEndian, uint16(len(b))); err != nil {
 				return nil, err
 			}
@@ -196,6 +220,9 @@ func (p *Packet) Encode() ([]byte, error) {
 				return nil, err
 			}
 		case []byte:
+			if len(v) > math.MaxUint16 {
+				return nil, fmt.Errorf("bytes element too long: %d", len(v))
+			}
 			if err := binary.Write(buf, binary.BigEndian, uint16(len(v))); err != nil {
 				return nil, err
 			}
@@ -303,6 +330,9 @@ func WriteFrame(writer io.Writer, pkt *Packet) error {
 	data, err := pkt.Encode()
 	if err != nil {
 		return err
+	}
+	if 2+len(data) > math.MaxUint16 {
+		return fmt.Errorf("frame length exceeds uint16 limit: %d", 2+len(data))
 	}
 	frameLen := uint16(2 + len(data))
 	if err := binary.Write(writer, binary.BigEndian, frameLen); err != nil {

@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"tw_wind/config"
 	tw_map "tw_wind/lib/map"
+	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/storage"
 	"tw_wind/lib/user"
@@ -23,6 +28,9 @@ const (
 	StageRoleSelect SessionStage = 2 // 凭证校验通过，停留在选角与创角页面
 	StageInWorld    SessionStage = 3 // 已选定角色踏入大地图，处于常态漫游状态
 	StageClosed     SessionStage = 4 // 会话已终止注销
+
+	sessionHandshakeTimeout = 15 * time.Second
+	sessionIdleTimeout      = 5 * time.Minute
 )
 
 // MapManager 场景大地图中控管理器
@@ -61,8 +69,11 @@ func (m *MapManager) GetMap(mapID int32) (*tw_map.MapScene, bool) {
 	return s, ok
 }
 
+var nextGameSessionID uint64
+
 // GameSession 代表单个 TCP 长连接会话，维持玩家即时状态机与数据交互
 type GameSession struct {
+	id         uint64
 	conn       net.Conn
 	stage      SessionStage
 	accountID  int64
@@ -72,7 +83,9 @@ type GameSession struct {
 	sceneReady bool
 	mu         sync.Mutex
 	writeMu    sync.Mutex
-	closed     bool
+	closed     atomic.Bool
+	closeOnce  sync.Once
+	closeDone  chan struct{}
 
 	skillPageOpen     bool
 	skillListPage     int
@@ -80,13 +93,18 @@ type GameSession struct {
 	skillDetailOpen   bool
 	skillDetailRow    int
 	activeToggleSkill string
+
+	battle                      *BattleSession
+	suppressNextBattleMapReload bool
 }
 
 // NewGameSession 为新接入的 TCP 连接创建会话实体
 func NewGameSession(conn net.Conn) *GameSession {
 	return &GameSession{
-		conn:  conn,
-		stage: StageHandshake,
+		id:        atomic.AddUint64(&nextGameSessionID, 1),
+		conn:      conn,
+		stage:     StageHandshake,
+		closeDone: make(chan struct{}),
 	}
 }
 
@@ -102,6 +120,13 @@ func (s *GameSession) SetStageForTest(stage SessionStage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stage = stage
+}
+
+// IsInBattle 判断当前会话是否正处于有效回合制战斗中
+func (s *GameSession) IsInBattle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.battle != nil && s.battle.active
 }
 
 // HandleGameConnection 承接每一个连入 5912 端口的 TCP 客户端，运行主事件循环与调度
@@ -127,6 +152,7 @@ func (s *GameSession) Run() {
 	s.mu.Unlock()
 
 	for {
+		_ = s.conn.SetReadDeadline(time.Now().Add(sessionIdleTimeout))
 		pkt, err := protocol.ReadFrame(s.conn)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -143,6 +169,7 @@ func (s *GameSession) Run() {
 
 // readHandshake 读取客户端首发的 2 字节标准握手包
 func (s *GameSession) readHandshake() error {
+	_ = s.conn.SetReadDeadline(time.Now().Add(sessionHandshakeTimeout))
 	var handshake [2]byte
 	_, err := io.ReadFull(s.conn, handshake[:])
 	return err
@@ -193,6 +220,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpMovement:
 		s.handleMovement(pkt)
 
+	case protocol.OpOtherPlayerAppearance:
+		s.handleOtherPlayerAppearanceQuery(pkt)
+
 	case protocol.OpAllocatePoints:
 		s.handleAllocatePoints(pkt)
 
@@ -217,8 +247,43 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpAnnouncementQuery:
 		s.handleAnnouncementQuery(pkt)
 
+	case protocol.OpNPCInteract:
+		s.handleNPCInteract(pkt)
+
+	case protocol.OpNPCDialog:
+		s.handleNPCDialog(pkt)
+
+	case protocol.OpShopPacket:
+		s.handleShopPacket(pkt)
+
+	case protocol.OpItemDetail:
+		s.handleItemDetail(pkt)
+
+	case protocol.OpInventoryAction:
+		s.handleInventoryAction(pkt)
+
+	case protocol.OpBattleControl:
+		s.handleBattleControlPacket(pkt)
+
+	case protocol.OpBattleCommand:
+		s.handleBattleCommandPacket(pkt)
+
+	case protocol.OpSparPacket:
+		s.handleSparPacket(pkt)
+
+	case protocol.OpPetData, protocol.OpPetControl:
+		s.mu.Lock()
+		s.sendPlayerPets()
+		s.mu.Unlock()
+
+	case protocol.OpMallPacket:
+		s.handleMallPacket(pkt)
+
+	case protocol.OpActivityPoll, protocol.OpMailPoll:
+		// 客户端场景活动公告与邮件轮询协议，无待决事件时安全忽略
+
 	default:
-		log.Printf("[GameDispatcher] 收到操作码 %d 暂未实现特殊业务响应，予以安全忽略", pkt.OpCode)
+		log.Printf("[GameDispatcher] 收到操作码 %d 暂未实现特殊业务响应 (元素数: %d, 详情: %+v)", pkt.OpCode, len(pkt.Elements), pkt)
 	}
 }
 
@@ -229,6 +294,9 @@ func (s *GameSession) handleHeartbeat(pkt *protocol.Packet) {
 
 // handleSectDescription 处理门派资料与推荐加点说明查询（OpCode 1602）
 func (s *GameSession) handleSectDescription(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if s.stage != StageRoleSelect {
 		return
 	}
@@ -487,6 +555,15 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		}
 	}
 
+	// 顶号先同步落盘并关闭旧会话，避免新会话读取旧档案或被旧会话 Close 误删在线状态
+	accountID := s.accountID
+	s.mu.Unlock()
+	OnlinePlayers.KickExistingSession(accountID, s)
+	s.mu.Lock()
+	if s.closed.Load() || s.stage != StageRoleSelect {
+		return
+	}
+
 	rec, err := store.GetCharacter(charID)
 	if err != nil || rec == nil || rec.AccountID != s.accountID {
 		s.SendSystemNotice("角色不存在或不属于当前账号。")
@@ -501,8 +578,8 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 
 	player.Conn = s.conn
 
-	// 注册到在线管理器（若同一账号在其他端在线，将触发自动顶号剔除旧连接）
-	OnlinePlayers.OnPlayerLogin(s.accountID, player)
+	// 注册到在线管理器，绑定当前会话与角色引用
+	OnlinePlayers.RegisterSession(s.accountID, s, player)
 
 	// 选定并装载目标地图场景（默认降落至长安城一线）
 	targetMapID := player.MapID
@@ -528,14 +605,26 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	// 下发全套角色初始核心状态底包（OpCode 1006 SubCmd 2）
 	s.sendPlayerBaseData(player)
 
+	// 下发角色技能列表与战斗快捷栏数据（OpCode 1103）
+	s.sendCharacterSkillList()
+
 	// 部署并下发场景中的全部常驻 NPC（OpCode 2030）
 	s.sendMapNPCs()
+
+	// 下发角色已穿戴装备列表（OpCode 1008 SubCmd 1）
+	s.sendPlayerEquips()
 
 	// 下发角色基础外观与武器手持图层（OpCode 1603）
 	s.sendPlayerAppearance()
 
+	// 下发默认参战灵宠列表与属性详情（OpCode 1130 / 1127）
+	s.sendPlayerPets()
+
 	// 确认并同步初始站位坐标（OpCode 1005）
 	s.sendMovement(player.CharID, player.X, player.Y, scene.MapID)
+
+	// 注册并双向同步同地图其他玩家的外观与初始位置
+	s.registerAndSyncSceneEntry()
 }
 
 // sendMapNPCs 向客户端下发当前地图中的全部交互 NPC（OpCode 2030）
@@ -576,31 +665,18 @@ func (s *GameSession) sendPlayerAppearance() {
 	charID := s.player.CharID
 
 	// 羽翼动态外显图层
-	wingPkt := protocol.NewPacket(protocol.OpAppearance)
-	wingPkt.AddByte(1)
-	wingPkt.AddInt(charID)
-	wingPkt.AddByte(0)
-	wingPkt.AddByte(3)
-	wingPkt.AddByte(17)       // 翅膀主图层
-	wingPkt.AddInt(9010000)   // 主羽翼切片
-	wingPkt.AddByte(40)       // 镜像图层
-	wingPkt.AddInt(9010000)   // 镜像羽翼切片
-	wingPkt.AddByte(41)       // 强调色图层
-	wingPkt.AddInt(9020000)   // 辅助羽翼切片
-	wingPkt.AddByte(0)
-	_ = s.SendPacket(wingPkt)
+	_ = s.SendPacket(newPlayerWingAppearancePacket(charID))
 
-	// 武器外观图层
-	weaponImageID := StarterWeaponWorldImage(int(s.player.SectCode))
-	weaponPkt := protocol.NewPacket(protocol.OpAppearance)
-	weaponPkt.AddByte(1)
-	weaponPkt.AddInt(charID)
-	weaponPkt.AddByte(4)      // 武器挂载槽位
-	weaponPkt.AddByte(1)
-	weaponPkt.AddByte(13)     // 武器外显部件
-	weaponPkt.AddInt(weaponImageID)
-	weaponPkt.AddByte(0)
-	_ = s.SendPacket(weaponPkt)
+	// 武器外观图层：已穿戴武器时下发外显，未穿戴武器时下发 0 移除手持模型
+	weaponImageID := int32(0)
+	if s.player.Equipment != nil {
+		s.player.Equipment.mu.RLock()
+		if weapon, ok := s.player.Equipment.Slots[int16(EquipSlotWeapon)]; ok && weapon != nil {
+			weaponImageID = StarterWeaponWorldImage(int(s.player.SectCode))
+		}
+		s.player.Equipment.mu.RUnlock()
+	}
+	_ = s.SendPacket(newPlayerWeaponAppearancePacket(charID, weaponImageID))
 }
 
 // sendMapInfo 下发当前所在场景编号与冠名（OpCode 1110）
@@ -631,7 +707,7 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 	resp.AddInt(p.MP)
 	resp.AddInt(p.TotalStats.MaxMP)
 	resp.AddShort(p.SP)
-	resp.AddInt(int32(p.Wealth.SilverCoins))
+	resp.AddInt(clampInt64ToInt32(p.Wealth.SilverCoins))
 	resp.AddInt(0)
 	resp.AddInt(p.Wealth.ImmortalCrystals)
 	resp.AddInt(0)
@@ -653,7 +729,7 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 	resp.AddInt(0)
 	resp.AddInt(0)
 	resp.AddByte(p.RealmBadge)
-	resp.AddInt(int32(p.Wealth.ReserveCoins))
+	resp.AddInt(clampInt64ToInt32(p.Wealth.ReserveCoins))
 	resp.AddByte(0)
 	resp.AddString("")
 	resp.AddShort(120)
@@ -701,6 +777,9 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	if s.stage != StageInWorld || s.player == nil || s.scene == nil {
 		return
 	}
+	if s.battle != nil && s.battle.active {
+		return
+	}
 
 	if len(pkt.Elements) < 5 {
 		return
@@ -717,6 +796,7 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 		return
 	}
 
+	oldX, oldY := s.player.X, s.player.Y
 	s.player.X = targetX
 	s.player.Y = targetY
 
@@ -729,27 +809,36 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	}
 
 	s.sendMovement(s.player.CharID, targetX, targetY, s.scene.MapID)
+	s.broadcastSceneMovement(s.scene.MapID, s.player.CharID, oldX, oldY, targetX, targetY)
 }
 
 // switchMap 执行角色跨场景切图转场
-func (s *GameSession) switchMap(targetMapID int32, targetX, targetY int16) {
+func (s *GameSession) switchMap(targetMapID int32, targetX, targetY int16) bool {
 	newScene, ok := GlobalMaps.GetMap(targetMapID)
 	if !ok {
 		s.SendSystemNotice("目标场景未开放。")
-		return
+		return false
 	}
 
+	oldMapID := s.player.MapID
 	s.sceneReady = false
 	s.player.MapID = targetMapID
 	s.player.X = targetX
 	s.player.Y = targetY
 	s.scene = newScene
 
+	if snap, ok := s.snapshotFromPlayer(); ok {
+		oldRecipients := GlobalSceneHub.SwitchMap(s, oldMapID, snap)
+		broadcastPlayerLeaveToSessions(oldRecipients, snap.CharID, oldMapID)
+	}
+
 	s.sendMapInfo(newScene.MapID, newScene.MapName)
 	s.sendMovement(s.player.CharID, targetX, targetY, targetMapID)
 	s.sendMapPortals()
 	s.sendMapNPCs()
 	s.sendCameraAnchor(137)
+	s.registerAndSyncSceneEntry()
+	return true
 }
 
 // handleCameraAnchor 处理客户端镜头定位请求、场景瓦片加载完成回调与传送阵踏入（OpCode 1010）
@@ -773,10 +862,16 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 			return
 		}
 		s.sceneReady = true
-		log.Printf("[GameDispatcher] 玩家 %s (ID: %d) 地图图面渲染完毕回报 (SubCmd 105)，部署传送阵与实体",
+		log.Printf("[GameDispatcher] 玩家 %s (ID: %d) 地图图面渲染完毕回报 (SubCmd 105)，部署常驻实体",
 			s.player.Name, s.player.CharID)
 		s.sendMapPortals()
 		s.sendMapNPCs()
+		s.sendPlayerEquips()
+		s.sendPlayerAppearance()
+		s.sendPlayerPets()
+		s.sendCharacterAttributesPanel()
+		s.sendCharacterSkillList()
+		s.syncExistingScenePlayersToSelf()
 		s.SendSystemNotice("恭迎仙友降临天问修真仙境！世间万安！")
 		return
 	}
@@ -797,7 +892,7 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		return
 	}
 
-	if subCmd == 137 {
+	if subCmd == 137 || subCmd == 105 {
 		return
 	}
 
@@ -827,6 +922,13 @@ func (s *GameSession) handleSceneResource(pkt *protocol.Packet) {
 
 	if s.stage != StageInWorld || s.player == nil {
 		return
+	}
+
+	if subCmd, ok := pkt.GetInteger(0); ok && subCmd == 5 {
+		if (s.battle != nil && s.battle.active) || s.suppressNextBattleMapReload {
+			s.suppressNextBattleMapReload = false
+			return
+		}
 	}
 
 	scene := s.scene
@@ -862,6 +964,11 @@ func (s *GameSession) sendMapPortals() {
 	}
 	pkt := protocol.NewPacket(protocol.OpMapPortals)
 	pkt.AddByte(0)
+	if s.scene.MapID == tw_map.ChanganMapID {
+		pkt.AddByte(0)
+		_ = s.SendPacket(pkt)
+		return
+	}
 	pkt.AddByte(int8(len(s.scene.Portals)))
 	for _, p := range s.scene.Portals {
 		pkt.AddByte(int8(p.TargetMapID))
@@ -967,13 +1074,7 @@ func (s *GameSession) handleAllocatePoints(pkt *protocol.Packet) {
 		return
 	}
 
-	if GlobalStore != nil {
-		if rec, err := s.player.ToRecord(); err == nil {
-			if err := GlobalStore.SaveCharacter(rec); err == nil {
-				s.player.Revision = rec.Revision
-			}
-		}
-	}
+	_ = s.SavePlayer()
 
 	s.SendSystemNotice("属性加点成功！")
 	s.sendCharacterAttributesPanel()
@@ -1059,13 +1160,7 @@ func (s *GameSession) handleManualLevelUp(pkt *protocol.Packet) {
 	p.LevelUp()
 	after := captureLevelUpSnapshot(p)
 
-	if GlobalStore != nil {
-		if rec, err := p.ToRecord(); err == nil {
-			if err := GlobalStore.SaveCharacter(rec); err == nil {
-				p.Revision = rec.Revision
-			}
-		}
-	}
+	_ = s.SavePlayer()
 
 	_ = s.SendPacket(newCharacterLevelUpResultPacket(p.CharID, before, after))
 	s.sendCharacterAttributesPanel()
@@ -1154,36 +1249,669 @@ func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 		return
 	}
 
+	// 仅重新计算属性与战力，严禁下发 sendPlayerBaseData (OpCode 1006 SubCmd 2)！
+	// 客户端收到 OpCode 1006 SubCmd 2 后会判定为跨场景重载，反向向服务端发送 OpCode 1617 导致强行重新下发地图瓦片并黑屏切图
 	s.player.RecalculateStats()
-	s.sendPlayerBaseData(s.player)
+	s.sendCharacterAttributesPanel()
 }
 
-// Close 安全注销玩家在线状态、异步保存持久化数据并关闭 Socket
-func (s *GameSession) Close() {
+// handleMallPacket 处理客户端仙晶商城/VIP商店交互协议（OpCode 1508）
+func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.closed {
+	if s.stage != StageInWorld || s.player == nil || pkt == nil {
 		return
 	}
-	s.closed = true
-	s.stage = StageClosed
+	subVal, ok := pkt.GetInteger(0)
+	if !ok {
+		return
+	}
+	// SubCmd 5 为客户端请求仙晶商店在售商品列表
+	if subVal == 5 {
+		if err := npc.DispatchClick(s, 70026, 1); err != nil {
+			log.Printf("[GameDispatcher] 玩家 %s 查询仙晶商城货单失败: %v", s.player.Name, err)
+		}
+		return
+	}
+	// SubCmd 3 为仙晶商店/VIP商店购买请求
+	if subVal == 3 {
+		protoVal, ok := pkt.GetInteger(2)
+		if !ok {
+			return
+		}
+		prototypeID := int32(protoVal)
 
-	if s.player != nil && s.accountID > 0 {
-		OnlinePlayers.OnPlayerLogout(s.accountID)
+		qtyVal, ok := pkt.GetInteger(3)
+		if !ok || qtyVal <= 0 {
+			qtyVal = 1
+		}
+		quantity := int32(qtyVal)
 
-		store := GlobalStore
-		if store != nil {
-			s.player.LastSaveTime = time.Now().UnixMilli()
-			if rec, err := s.player.ToRecord(); err == nil {
-				if err := store.SaveCharacter(rec); err != nil {
+		if err := npc.DispatchPurchase(s, 70026, prototypeID, quantity); err != nil {
+			log.Printf("[GameDispatcher] 玩家 %s 仙晶购买物品 %d 失败: %v", s.player.Name, prototypeID, err)
+		}
+	}
+}
+
+// Close 安全注销玩家在线状态、通知同图玩家离场并保存持久化数据后关闭 Socket
+func (s *GameSession) Close() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		if s.closeDone != nil {
+			defer close(s.closeDone)
+		}
+		s.mu.Lock()
+		if s.closed.Load() {
+			s.mu.Unlock()
+			return
+		}
+		s.closed.Store(true)
+		s.stage = StageClosed
+
+		var activeSpar *SparBattle
+		if s.battle != nil {
+			s.battle.stopAutoTurnTimer()
+			if s.battle.spar != nil {
+				activeSpar = s.battle.spar
+			}
+		}
+		s.mu.Unlock()
+
+		if activeSpar != nil {
+			activeSpar.HandleDisconnect(s)
+		}
+
+		var charID int32
+		var accountID int64
+		var playerRef *Player
+		s.mu.Lock()
+		accountID = s.accountID
+		if s.player != nil {
+			charID = s.player.CharID
+			playerRef = s.player
+			if accountID > 0 && GlobalStore != nil {
+				if err := s.SavePlayer(); err != nil {
 					log.Printf("[GameSession] 玩家 %s 下线存档失败: %v", s.player.Name, err)
 				} else {
-					log.Printf("[GameSession] 玩家 %s (ID: %d) 下线数据自动保存成功", s.player.Name, s.player.CharID)
+					log.Printf("[GameSession] 玩家 %s (ID: %d) 下线数据自动保存成功", s.player.Name, charID)
 				}
 			}
 		}
+		s.mu.Unlock()
+
+		if accountID > 0 {
+			OnlinePlayers.UnregisterSession(accountID, s, playerRef)
+		}
+		if charID > 0 {
+			npc.ClearPending(charID)
+			GlobalSparHub.ClearCharacter(charID)
+			leftMapID, peers := GlobalSceneHub.Unregister(s, charID)
+			broadcastPlayerLeaveToSessions(peers, charID, leftMapID)
+		}
+
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
+	})
+	if s.closeDone != nil {
+		<-s.closeDone
+	}
+}
+
+// handleNPCInteract 处理客户端点击 NPC 触发的交互协议（OpCode 2405）
+func (s *GameSession) handleNPCInteract(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil {
+		return
 	}
 
-	_ = s.conn.Close()
+	subCmd := int8(1)
+	if sc, ok := pkt.GetInteger(0); ok {
+		subCmd = int8(sc)
+	}
+
+	npcIDVal, ok := pkt.GetInteger(1)
+	if !ok {
+		return
+	}
+	npcID := int32(npcIDVal)
+
+	if err := npc.DispatchClick(s, npcID, subCmd); err != nil {
+		log.Printf("[GameDispatcher] 玩家 %s 点击 NPC %d 交互失败: %v", s.player.Name, npcID, err)
+	}
 }
+
+// handleNPCDialog 处理客户端弹窗二次确认协议（OpCode 1176 SubCmd 4）
+func (s *GameSession) handleNPCDialog(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil {
+		return
+	}
+
+	if len(pkt.Elements) < 2 {
+		return
+	}
+
+	npcIDVal, ok := pkt.GetInteger(1)
+	if !ok {
+		return
+	}
+	npcID := int32(npcIDVal)
+
+	if err := npc.DispatchConfirm(s, npcID); err != nil {
+		log.Printf("[GameDispatcher] 玩家 %s 确认 NPC %d 弹窗失败: %v", s.player.Name, npcID, err)
+	}
+}
+
+// handleShopPacket 处理客户端商品选购与商店交互协议（OpCode 1033）
+func (s *GameSession) handleShopPacket(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil {
+		return
+	}
+
+	if len(pkt.Elements) < 2 {
+		return
+	}
+
+	npcIDVal, ok := pkt.GetInteger(0)
+	if !ok {
+		return
+	}
+	npcID := int32(npcIDVal)
+
+	action := int64(7)
+	if a, ok := pkt.GetInteger(1); ok {
+		action = a
+	}
+
+	// 客户端打开商店查询在售货架物品（Action == 7 或元素不足购买规格）
+	if action == 7 || len(pkt.Elements) < 7 {
+		if err := npc.DispatchClick(s, npcID, 1); err != nil {
+			log.Printf("[GameDispatcher] 玩家 %s 查询 NPC %d 商店货品失败: %v", s.player.Name, npcID, err)
+		}
+		return
+	}
+
+	protoVal, ok := pkt.GetInteger(5)
+	if !ok {
+		return
+	}
+	prototypeID := int32(protoVal)
+
+	qtyVal, ok := pkt.GetInteger(6)
+	if !ok {
+		return
+	}
+	quantity := int32(qtyVal)
+
+	if err := npc.DispatchPurchase(s, npcID, prototypeID, quantity); err != nil {
+		log.Printf("[GameDispatcher] 玩家 %s 购买 NPC %d 物品 %d 失败: %v", s.player.Name, npcID, prototypeID, err)
+	}
+}
+
+// SendNotice 实现 npc.SessionBridge 接口，向客户端推送浮动通知
+func (s *GameSession) SendNotice(msg string) {
+	s.SendSystemNotice(msg)
+}
+
+// SendSysMsg 实现 npc.SessionBridge 接口，向客户端推送系统公告
+func (s *GameSession) SendSysMsg(msg string) {
+	s.SendSystemNotice(msg)
+}
+
+// GetPlayer 实现 npc.SessionBridge 接口，获取当前绑定的角色桥接实体
+func (s *GameSession) GetPlayer() npc.PlayerBridge {
+	if s.player == nil {
+		return nil
+	}
+	return s.player
+}
+
+// SwitchScene 实现 npc.SessionBridge 接口，调度跨场景切图传送
+func (s *GameSession) SwitchScene(targetMapID int32, targetX, targetY int16) bool {
+	return s.switchMap(targetMapID, targetX, targetY)
+}
+
+// sendItemSyncPacket 构建并发送单件装备或背包道具同步协议（OpCode 1008 SubCmd 1）
+// slot > 0 时客户端将其归入已穿装备栏（ax.b），slot == 0 时客户端将其归入随身背包（ax.a）
+// gridSlot 指定其在随身背包网格容器中的具体槽位索引（0..79），避免道具图标堆叠在第一格
+func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) {
+	if s.player == nil || item == nil {
+		return
+	}
+	pkt := protocol.NewPacket(protocol.OpInventorySync)
+	pkt.AddByte(1)                         // SubCmd 1
+	pkt.AddInt(int32(item.InstanceID))     // 物品唯一实例流水号
+	pkt.AddInt(s.player.CharID)            // 所属角色编号
+	pkt.AddShort(item.Durability)          // 当前耐久度
+	pkt.AddShort(item.MaxDurability)       // 耐久度上限
+	pkt.AddByte(slot)                      // 装备栏位（0为背包格，1-17为已穿装备栏位）
+	pkt.AddShort(gridSlot)                 // 容器网格槽位索引（0..79）
+	pkt.AddShort(0)                        // 宝石与特效标记
+	pkt.AddInt(0)                          // 锁定或有效期
+	pkt.AddInt(int32(item.RequiredLevel))  // 穿戴需求等级
+	pkt.AddInt(item.TemplateID)            // 道具模板编号与外显图标
+	pkt.AddString(item.Name)               // 物品名称
+	pkt.AddShort(int16(item.RequiredSect)) // 门派限制代码
+	pkt.AddShort(0)                        // 打造属性
+	pkt.AddByte(0)                         // 镶嵌孔数
+	boundByte := int8(0)
+	if item.IsBind {
+		boundByte = 1
+	}
+	pkt.AddByte(boundByte)                 // 绑定标记
+	pkt.AddInt(0)                          // 附加战力评分
+	pkt.AddByte(0)                         // 预留标记
+	pkt.AddInt(0)                          // 预留扩展字段
+	pkt.AddInt(0)                          // 预留扩展字段
+	_ = s.SendPacket(pkt)
+}
+
+// sendPlayerEquips 下发角色身上全部已穿戴装备与随身背包物品（OpCode 1008 SubCmd 1）
+func (s *GameSession) sendPlayerEquips() {
+	if s.player == nil {
+		return
+	}
+
+	if s.player.Equipment != nil {
+		s.player.Equipment.mu.RLock()
+		for _, item := range s.player.Equipment.Slots {
+			if item != nil {
+				s.sendItemSyncPacket(item, int8(item.Slot), 0)
+			}
+		}
+		s.player.Equipment.mu.RUnlock()
+	}
+
+	if s.player.Bag != nil {
+		s.player.Bag.mu.RLock()
+		for slotIdx, item := range s.player.Bag.Slots {
+			if item != nil {
+				s.sendItemSyncPacket(item, 0, slotIdx-1)
+			}
+		}
+		s.player.Bag.mu.RUnlock()
+	}
+}
+
+// handleItemDetail 处理客户端查看装备或道具属性详情协议（OpCode 1032）
+func (s *GameSession) handleItemDetail(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil {
+		return
+	}
+	if len(pkt.Elements) < 2 {
+		return
+	}
+	rawID, ok := pkt.GetInteger(1)
+	if !ok {
+		return
+	}
+	itemID := int32(rawID)
+
+	var protoID int32
+	var desc string
+
+	item, _, _, found := s.player.FindItem(int64(itemID))
+	if found && item != nil {
+		protoID = item.TemplateID
+		if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok {
+			desc = tpl.FormatDetailDescription(item.EnhanceLevel, item.Durability)
+		} else {
+			desc = formatItemFallback(item)
+		}
+	} else if tpl, ok := config.GetEquipmentTemplate(itemID); ok {
+		protoID = tpl.TemplateID
+		desc = tpl.FormatDetailDescription(0, tpl.MaxDurability)
+	} else {
+		protoID = itemID
+		desc = formatUnknownItem(itemID)
+	}
+
+	resPkt := protocol.NewPacket(protocol.OpItemDetail)
+	resPkt.AddByte(1)
+	resPkt.AddInt(protoID)
+	resPkt.AddString(desc)
+	_ = s.SendPacket(resPkt)
+}
+
+// handleInventoryAction 处理客户端穿戴、卸下与整理背包操作协议（OpCode 1009）
+func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil {
+		return
+	}
+	if len(pkt.Elements) < 2 {
+		return
+	}
+	subCmdVal, ok := pkt.GetInteger(0)
+	if !ok {
+		return
+	}
+	subCmd := int16(subCmdVal)
+
+	switch subCmd {
+	case 4, 5:
+		instanceIDVal, ok := pkt.GetInteger(1)
+		if !ok {
+			return
+		}
+		s.handleEquipItem(int64(instanceIDVal))
+
+	case 6, 145:
+		instanceIDVal, ok := pkt.GetInteger(1)
+		if !ok {
+			return
+		}
+		slotVal := int8(0)
+		if subCmd == 6 {
+			// SubCmd 6: [Short 6, Int instanceID, Byte slot, Short count]
+			if len(pkt.Elements) >= 3 {
+				if sv, ok := pkt.GetInteger(2); ok {
+					slotVal = int8(sv)
+				}
+			}
+		} else {
+			// SubCmd 145: [Short 145, Int instanceID, Int 0, Byte slot]
+			if len(pkt.Elements) >= 4 {
+				if sv, ok := pkt.GetInteger(3); ok {
+					slotVal = int8(sv)
+				}
+			}
+		}
+		s.handleUnequipItem(slotVal, int64(instanceIDVal))
+
+	case 28:
+		// 客户端背包物品移动与互换（SubCmd 28: [Short 28, Int id1, Int id2, Byte 0, Short fromSlot, Short toSlot]）
+		if len(pkt.Elements) < 6 {
+			return
+		}
+		id1, _ := pkt.GetInteger(1)
+		id2, _ := pkt.GetInteger(2)
+		fromSlot, _ := pkt.GetInteger(4)
+		toSlot, _ := pkt.GetInteger(5)
+
+		if s.player.MoveBagItem(int16(fromSlot), int16(toSlot), int64(id1), int64(id2)) {
+			_ = s.SavePlayer()
+			log.Printf("[GameDispatcher] 玩家 %s 移动随身背包物品成功: 格子 %d (ID %d) -> 格子 %d (ID %d)", s.player.Name, fromSlot, id1, toSlot, id2)
+		}
+
+	case 56:
+		// 客户端整理随身背包（SubCmd 56: [Short 56, Byte 1]）
+		s.handleOrganizeBag()
+
+	default:
+		log.Printf("[GameDispatcher] 收到背包操作码 1009 未知子指令: %d (元素数: %d, 详情: %+v)", subCmd, len(pkt.Elements), pkt)
+	}
+}
+
+// handleEquipItem 执行从随身背包穿戴装备业务逻辑
+func (s *GameSession) handleEquipItem(instanceID int64) {
+	equippedItem, oldItem, err := s.player.EquipItemFromBag(instanceID)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		return
+	}
+
+	s.sendItemSyncPacket(equippedItem, int8(equippedItem.Slot), 0)
+
+	if oldItem != nil {
+		_, bagSlot, _ := s.player.FindBagItem(oldItem.InstanceID)
+		gridSlot := int16(0)
+		if bagSlot > 0 {
+			gridSlot = bagSlot - 1
+		}
+		s.sendItemSyncPacket(oldItem, 0, gridSlot)
+	}
+
+	if equippedItem.Slot == EquipSlotWeapon {
+		s.sendPlayerAppearance()
+		s.broadcastPlayerAppearance()
+	}
+
+	s.SyncWealth()
+	_ = s.SavePlayer()
+
+	power := s.player.CalculateCombatPower()
+	s.SendSystemNotice(fmt.Sprintf("穿戴【%s】成功，当前战斗力：%d", equippedItem.Name, power))
+}
+
+// handleUnequipItem 执行从身上卸下装备至随身背包业务逻辑
+func (s *GameSession) handleUnequipItem(slot int8, instanceID int64) {
+	unequippedItem, err := s.player.UnequipItemToBag(EquipSlot(slot), instanceID)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		return
+	}
+
+	// 下发卸下装备同步（slot == 0，客户端将其置入随身背包 ax.a）
+	_, bagSlot, _ := s.player.FindBagItem(unequippedItem.InstanceID)
+	gridSlot := int16(0)
+	if bagSlot > 0 {
+		gridSlot = bagSlot - 1
+	}
+	s.sendItemSyncPacket(unequippedItem, 0, gridSlot)
+
+	// 回传 OpCode 1009 SubCmd 6 回执，客户端从已穿装备栏 ax.b 中剔除对应模型并刷新窗体
+	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+	ackPkt.AddShort(6)
+	ackPkt.AddInt(int32(unequippedItem.InstanceID))
+	_ = s.SendPacket(ackPkt)
+
+	if unequippedItem.Slot == EquipSlotWeapon {
+		s.sendPlayerAppearance()
+		s.broadcastPlayerAppearance()
+	}
+
+	s.SyncWealth()
+	_ = s.SavePlayer()
+
+	s.SendSystemNotice(fmt.Sprintf("已卸下【%s】放回随身背包", unequippedItem.Name))
+}
+
+// handleOrganizeBag 执行随身背包紧凑重排，并向客户端下发每个道具的全新槽位（OpCode 1009 SubCmd 56）
+func (s *GameSession) handleOrganizeBag() {
+	if s.player == nil {
+		return
+	}
+	items := s.player.OrganizeBag()
+	_ = s.SavePlayer()
+
+	for idx, it := range items {
+		rspPkt := protocol.NewPacket(protocol.OpInventoryAction)
+		rspPkt.AddShort(56)
+		rspPkt.AddInt(int32(it.InstanceID))
+		rspPkt.AddShort(int16(idx))
+		_ = s.SendPacket(rspPkt)
+	}
+	log.Printf("[GameDispatcher] 玩家 %s 整理随身背包完成，共整理 %d 件物品", s.player.Name, len(items))
+}
+
+func formatItemFallback(item *Item) string {
+	lines := []string{
+		item.Name,
+		"*9位置：*0" + EquipSlotName(item.Slot),
+		"*9品质：*5仙品",
+		fmt.Sprintf("*9等级：*0%d", item.RequiredLevel),
+		fmt.Sprintf("*9耐久：*0%d/%d", item.Durability, item.MaxDurability),
+	}
+	stats := item.GetTotalStats()
+	if stats.PhysAtk > 0 {
+		lines = append(lines, fmt.Sprintf("*9属性：*3物攻 +%d", stats.PhysAtk))
+	}
+	if stats.MagAtk > 0 {
+		lines = append(lines, fmt.Sprintf("*9属性：*3法攻 +%d", stats.MagAtk))
+	}
+	if stats.PhysDef > 0 {
+		lines = append(lines, fmt.Sprintf("　　　*3物防 +%d", stats.PhysDef))
+	}
+	if stats.MagDef > 0 {
+		lines = append(lines, fmt.Sprintf("　　　*3法防 +%d", stats.MagDef))
+	}
+	if stats.MaxHP > 0 {
+		lines = append(lines, fmt.Sprintf("　　　*3气血 +%d", stats.MaxHP))
+	}
+	if stats.Speed > 0 {
+		lines = append(lines, fmt.Sprintf("　　　*3速度 +%d", stats.Speed))
+	}
+	lines = append(lines, "*9描述：*0蕴含玄奇道韵的修真异宝")
+	return strings.Join(lines, "_")
+}
+
+func formatUnknownItem(itemID int32) string {
+	return fmt.Sprintf("修真灵物 (编号 %d)_*9位置：*0随身_*9品质：*5上品_*9描述：*0天地造化所钟之物，蕴含无上修真玄机。_*2可仙晶寄售", itemID)
+}
+
+// EquipSlotName 返回装备槽位对应的规范中文名称
+func EquipSlotName(slot EquipSlot) string {
+	switch slot {
+	case EquipSlotHelmet:
+		return "头部"
+	case EquipSlotShoulder:
+		return "护肩"
+	case EquipSlotArmor:
+		return "衣服"
+	case EquipSlotBelt:
+		return "腰带"
+	case EquipSlotPants:
+		return "护腿"
+	case EquipSlotNecklace:
+		return "项链"
+	case EquipSlotCloak:
+		return "披风"
+	case EquipSlotBracer:
+		return "护腕"
+	case EquipSlotGloves:
+		return "手套"
+	case EquipSlotShoes:
+		return "鞋子"
+	case EquipSlotRingLeft:
+		return "戒指"
+	case EquipSlotRingRgt:
+		return "饰品"
+	case EquipSlotWeapon:
+		return "武器"
+	case EquipSlotTalisman:
+		return "法宝"
+	case EquipSlotWing:
+		return "翅膀"
+	default:
+		return "装备"
+	}
+}
+
+func clampInt64ToInt32(v int64) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(v)
+}
+
+// SyncWealth 实现 npc.SessionBridge 接口，同步银两、仙晶与财富数据（OpCode 1017）并刷新属性面板
+func (s *GameSession) SyncWealth() {
+	if s.player == nil {
+		return
+	}
+	pkt := protocol.NewPacket(protocol.OpPlayerWealth)
+	pkt.AddByte(0)
+	pkt.AddInt(s.player.CharID)
+	pkt.AddInt(3)
+	pkt.AddInt(15)
+	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.SilverCoins))
+	pkt.AddInt(40)
+	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.ReserveCoins))
+	pkt.AddInt(17)
+	pkt.AddInt(s.player.Wealth.ImmortalCrystals)
+	_ = s.SendPacket(pkt)
+
+	// 同步穿戴装备槽位与图标展示（OpCode 1008 SubCmd 1）
+	s.sendPlayerEquips()
+
+	// 即时向客户端下发刷新人物攻防生命与战力面板（OpCode 1006 SubCmd 1 与 OpCode 2500）
+	s.sendCharacterAttributesPanel()
+
+	_ = s.SavePlayer()
+}
+
+// SyncVitals 向客户端实时同步当前气血、法力与上限属性（OpCode 1017）
+func (s *GameSession) SyncVitals() {
+	if s.player == nil {
+		return
+	}
+	p := s.player
+	pkt := protocol.NewPacket(protocol.OpPlayerWealth)
+	pkt.AddByte(0)
+	pkt.AddInt(p.CharID)
+	pkt.AddInt(4)
+	pkt.AddInt(10)
+	pkt.AddInt(p.HP)
+	pkt.AddInt(11)
+	pkt.AddInt(p.TotalStats.MaxHP)
+	pkt.AddInt(12)
+	pkt.AddInt(p.MP)
+	pkt.AddInt(13)
+	pkt.AddInt(p.TotalStats.MaxMP)
+	_ = s.SendPacket(pkt)
+}
+
+// SyncExperience 实现 npc.SessionBridge 接口，同步角色经验与等级（OpCode 1017）
+func (s *GameSession) SyncExperience() {
+	if s.player == nil {
+		return
+	}
+	pkt := protocol.NewPacket(protocol.OpPlayerWealth)
+	pkt.AddByte(0)
+	pkt.AddInt(s.player.CharID)
+	pkt.AddInt(3)
+	pkt.AddInt(45)
+	pkt.AddInt(clampInt64ToInt32(s.player.Exp))
+	pkt.AddInt(14)
+	pkt.AddInt(clampInt64ToInt32(s.player.NextLevelExp))
+	pkt.AddInt(5)
+	pkt.AddInt(int32(s.player.Level))
+	_ = s.SendPacket(pkt)
+
+	_ = s.SavePlayer()
+}
+
+// SavePlayer 将当前玩家数据完整持久化至存储引擎并自动更新乐观锁版本号
+func (s *GameSession) SavePlayer() error {
+	store := GlobalStore
+	if s.player == nil || store == nil {
+		return nil
+	}
+	s.player.LastSaveTime = time.Now().UnixMilli()
+	rec, err := s.player.ToRecord()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[GameSession] 玩家 %s 存档遭遇存储异常: %v", s.player.Name, r)
+		}
+	}()
+	if err := store.SaveCharacter(rec); err != nil {
+		log.Printf("[GameSession] 玩家 %s (ID: %d) 存档失败: %v", s.player.Name, s.player.CharID, err)
+		return err
+	}
+	s.player.Revision = rec.Revision
+	return nil
+}
+

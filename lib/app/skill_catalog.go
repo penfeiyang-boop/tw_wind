@@ -70,6 +70,7 @@ func init() {
 	registerUniversalCatalog()
 
 	SyncCatalogFromConfig()
+	BindCatalogSkillClientIDs()
 }
 
 // SectStringToCode 将门派中文名称转换为标准编号
@@ -545,24 +546,51 @@ func ResolveSkillClientID(sectCode, tab, page, idx int, name string) int32 {
 	return int32(110000 + sectCode*1000 + tab*100 + page*10 + idx + 1)
 }
 
+// BindCatalogSkillClientIDs 将所有门派技能的目录 ClientID 同步绑定至 config.SkillLogic 注册表
+func BindCatalogSkillClientIDs() {
+	for sect := int(SectWushuang); sect <= int(SectTianxuan); sect++ {
+		pageCount := SkillListPageCount(sect, SkillListTabMenJi)
+		for page := 0; page < pageCount; page++ {
+			rows := SkillListRows(sect, SkillListTabMenJi, page)
+			for idx, row := range rows {
+				clientID := ResolveSkillClientID(sect, SkillListTabMenJi, page, idx, row.Name)
+				if logic := config.GetSkillLogic(row.Name); logic != nil {
+					if logic.ClientID == 0 || logic.Sect == SectName(int8(sect)) {
+						logic.ClientID = clientID
+					}
+					config.RegisterSkillLogic(logic)
+				}
+			}
+		}
+	}
+}
+
 // DefaultLearnedSkillsForSect 为新创角色或空技能角色提供各门派基础初始技能
 func DefaultLearnedSkillsForSect(sectCode int) []*LearnedSkill {
 	if sectCode < 1 || sectCode > 8 {
 		sectCode = int(SectShushan)
 	}
-	rows := SkillListRows(sectCode, SkillListTabMenJi, 0)
-	out := make([]*LearnedSkill, 0, len(rows))
-	for idx, row := range rows {
-		clientID := ResolveSkillClientID(sectCode, SkillListTabMenJi, 0, idx, row.Name)
-		out = append(out, &LearnedSkill{
-			SkillID:     clientID,
-			Name:        row.Name,
-			Level:       1,
-			Proficiency: 0,
-			CostType:    0,
-			CostValue:   15,
-			AutoCast:    false,
-		})
+	BindCatalogSkillClientIDs()
+	pageCount := SkillListPageCount(sectCode, SkillListTabMenJi)
+	out := make([]*LearnedSkill, 0, pageCount*SkillListRowsPerPage)
+	for page := 0; page < pageCount; page++ {
+		rows := SkillListRows(sectCode, SkillListTabMenJi, page)
+		for idx, row := range rows {
+			clientID := ResolveSkillClientID(sectCode, SkillListTabMenJi, page, idx, row.Name)
+			costVal := int32(15)
+			if logic := config.GetSkillLogic(row.Name); logic != nil && logic.CostMP > 0 {
+				costVal = logic.CostMP
+			}
+			out = append(out, &LearnedSkill{
+				SkillID:     clientID,
+				Name:        row.Name,
+				Level:       1,
+				Proficiency: 0,
+				CostType:    0,
+				CostValue:   costVal,
+				AutoCast:    false,
+			})
+		}
 	}
 	return out
 }

@@ -1,0 +1,586 @@
+package app
+
+import (
+	"sync"
+
+	"tw_wind/lib/protocol"
+)
+
+const (
+	sceneDespawnCoord int16 = 999
+	sceneAOIRange     int16 = 18
+)
+
+func absInt16(v int16) int16 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func withinSceneAOI(x1, y1, x2, y2 int16) bool {
+	return absInt16(x1-x2) <= sceneAOIRange && absInt16(y1-y2) <= sceneAOIRange
+}
+
+// scenePlayerSnapshot 保存场景内玩家用于跨会话广播与按需查询的轻量只读快照
+type scenePlayerSnapshot struct {
+	CharID        int32
+	Name          string
+	SpriteID      int32
+	SectID        int16
+	SectCode      int8
+	MapID         int32
+	X             int16
+	Y             int16
+	Level         int8
+	PKMode        int8
+	Title         string
+	RealmBadge    int8
+	WeaponImageID int32
+}
+
+type sceneEntry struct {
+	session  *GameSession
+	snapshot scenePlayerSnapshot
+}
+
+// SceneBroadcastHub 维护全服在线大地图玩家索引与同图广播分发状态
+type SceneBroadcastHub struct {
+	mu         sync.RWMutex
+	entries    map[int32]*sceneEntry
+	mapMembers map[int32]map[int32]struct{}
+}
+
+// GlobalSceneHub 全局场景广播注册中心单例
+var GlobalSceneHub = NewSceneBroadcastHub()
+
+// NewSceneBroadcastHub 创建新的场景多人可见性与广播中心实例
+func NewSceneBroadcastHub() *SceneBroadcastHub {
+	return &SceneBroadcastHub{
+		entries:    make(map[int32]*sceneEntry),
+		mapMembers: make(map[int32]map[int32]struct{}),
+	}
+}
+
+// Reset 清空全部在线场景登记与地图成员索引
+func (h *SceneBroadcastHub) Reset() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.entries = make(map[int32]*sceneEntry)
+	h.mapMembers = make(map[int32]map[int32]struct{})
+}
+
+// RegisterOrUpdate 将玩家会话及其当前地图快照写入或更新到广播中心
+func (h *SceneBroadcastHub) RegisterOrUpdate(s *GameSession, snap scenePlayerSnapshot) {
+	if s == nil || snap.CharID <= 0 {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if old, exists := h.entries[snap.CharID]; exists && old.snapshot.MapID != snap.MapID {
+		h.removeMapMemberLocked(old.snapshot.MapID, snap.CharID)
+	}
+	h.entries[snap.CharID] = &sceneEntry{
+		session:  s,
+		snapshot: snap,
+	}
+	h.addMapMemberLocked(snap.MapID, snap.CharID)
+}
+
+// UpdatePosition 更新玩家所在地图中的最新坐标快照
+func (h *SceneBroadcastHub) UpdatePosition(charID, mapID int32, x, y int16) {
+	if charID <= 0 {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	entry, ok := h.entries[charID]
+	if !ok {
+		return
+	}
+	if entry.snapshot.MapID != mapID {
+		h.removeMapMemberLocked(entry.snapshot.MapID, charID)
+		entry.snapshot.MapID = mapID
+		h.addMapMemberLocked(mapID, charID)
+	}
+	entry.snapshot.X = x
+	entry.snapshot.Y = y
+}
+
+// SwitchMap 迁移玩家所属场景并返还旧场景需接收离场广播的会话列表
+func (h *SceneBroadcastHub) SwitchMap(s *GameSession, oldMapID int32, snap scenePlayerSnapshot) []*GameSession {
+	if s == nil || snap.CharID <= 0 {
+		return nil
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	var oldRecipients []*GameSession
+	if oldMapID > 0 && oldMapID != snap.MapID {
+		oldRecipients = h.collectSessionsLocked(oldMapID, snap.CharID)
+		h.removeMapMemberLocked(oldMapID, snap.CharID)
+	}
+	if old, exists := h.entries[snap.CharID]; exists && old.snapshot.MapID != oldMapID && old.snapshot.MapID != snap.MapID {
+		h.removeMapMemberLocked(old.snapshot.MapID, snap.CharID)
+	}
+
+	h.entries[snap.CharID] = &sceneEntry{
+		session:  s,
+		snapshot: snap,
+	}
+	h.addMapMemberLocked(snap.MapID, snap.CharID)
+	return oldRecipients
+}
+
+// Unregister 从广播中心注销指定会话并返回原场景剩余玩家会话以供通知离场
+func (h *SceneBroadcastHub) Unregister(s *GameSession, charID int32) (int32, []*GameSession) {
+	if charID <= 0 {
+		return 0, nil
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	entry, ok := h.entries[charID]
+	if !ok || (s != nil && entry.session != s) {
+		return 0, nil
+	}
+	mapID := entry.snapshot.MapID
+	delete(h.entries, charID)
+	h.removeMapMemberLocked(mapID, charID)
+	recipients := h.collectSessionsLocked(mapID, charID)
+	return mapID, recipients
+}
+
+// GetSession 查询指定角色当前活跃的游戏会话
+func (h *SceneBroadcastHub) GetSession(charID int32) (*GameSession, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	entry, ok := h.entries[charID]
+	if !ok || entry.session == nil {
+		return nil, false
+	}
+	return entry.session, true
+}
+
+// GetSnapshot 获取指定角色最近一次同步的场景属性快照
+func (h *SceneBroadcastHub) GetSnapshot(charID int32) (scenePlayerSnapshot, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	entry, ok := h.entries[charID]
+	if !ok {
+		return scenePlayerSnapshot{}, false
+	}
+	return entry.snapshot, true
+}
+
+// ListOtherPlayers 枚举同一地图中除本人外的全部在线玩家快照
+func (h *SceneBroadcastHub) ListOtherPlayers(mapID, excludeCharID int32) []scenePlayerSnapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	members := h.mapMembers[mapID]
+	if len(members) == 0 {
+		return nil
+	}
+	result := make([]scenePlayerSnapshot, 0, len(members))
+	for id := range members {
+		if id == excludeCharID {
+			continue
+		}
+		if entry, ok := h.entries[id]; ok && entry.session != nil {
+			result = append(result, entry.snapshot)
+		}
+	}
+	return result
+}
+
+// ListOtherSessions 枚举同一地图中除本人外的全部在线游戏会话
+func (h *SceneBroadcastHub) ListOtherSessions(mapID, excludeCharID int32) []*GameSession {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.collectSessionsLocked(mapID, excludeCharID)
+}
+
+// ListOtherEntries 拷贝返回同一地图中除本人外所有活跃玩家的会话与快照副本
+func (h *SceneBroadcastHub) ListOtherEntries(mapID, excludeCharID int32) []sceneEntry {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	members := h.mapMembers[mapID]
+	if len(members) == 0 {
+		return nil
+	}
+	result := make([]sceneEntry, 0, len(members))
+	for id := range members {
+		if id == excludeCharID {
+			continue
+		}
+		if entry, ok := h.entries[id]; ok && entry != nil && entry.session != nil {
+			result = append(result, *entry)
+		}
+	}
+	return result
+}
+
+func (h *SceneBroadcastHub) addMapMemberLocked(mapID, charID int32) {
+	if mapID <= 0 {
+		return
+	}
+	members, ok := h.mapMembers[mapID]
+	if !ok {
+		members = make(map[int32]struct{})
+		h.mapMembers[mapID] = members
+	}
+	members[charID] = struct{}{}
+}
+
+func (h *SceneBroadcastHub) removeMapMemberLocked(mapID, charID int32) {
+	members, ok := h.mapMembers[mapID]
+	if !ok {
+		return
+	}
+	delete(members, charID)
+	if len(members) == 0 {
+		delete(h.mapMembers, mapID)
+	}
+}
+
+func (h *SceneBroadcastHub) collectSessionsLocked(mapID, excludeCharID int32) []*GameSession {
+	members := h.mapMembers[mapID]
+	if len(members) == 0 {
+		return nil
+	}
+	sessions := make([]*GameSession, 0, len(members))
+	for id := range members {
+		if id == excludeCharID {
+			continue
+		}
+		if entry, ok := h.entries[id]; ok && entry.session != nil {
+			sessions = append(sessions, entry.session)
+		}
+	}
+	return sessions
+}
+
+// ResetMultiplayerStateForTest 重置全局场景与切磋调度中心状态以便集成测试隔离运行
+func ResetMultiplayerStateForTest() {
+	GlobalSceneHub.Reset()
+	GlobalSparHub.Reset()
+}
+
+// OnlineSceneSessionCount 返回指定地图当前登记的在线会话数量
+func OnlineSceneSessionCount(mapID int32) int {
+	GlobalSceneHub.mu.RLock()
+	defer GlobalSceneHub.mu.RUnlock()
+	return len(GlobalSceneHub.mapMembers[mapID])
+}
+
+// SyncSceneForTest 将测试会话登记入场景广播中心并与同图玩家互推外观坐标
+func (s *GameSession) SyncSceneForTest() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.registerAndSyncSceneEntry()
+}
+
+func (s *GameSession) snapshotFromPlayer() (scenePlayerSnapshot, bool) {
+	if s.player == nil {
+		return scenePlayerSnapshot{}, false
+	}
+	p := s.player
+	mapID := p.MapID
+	if s.scene != nil && s.scene.MapID > 0 {
+		mapID = s.scene.MapID
+	}
+	modelID := p.SpriteID
+	if modelID <= 0 {
+		modelID = trialPlayerModelID
+	}
+	sectCode := p.SectCode
+	if sectCode <= 0 || sectCode > 8 {
+		sectCode = 1
+	}
+	var weaponImageID int32
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		if weapon, ok := p.Equipment.Slots[int16(EquipSlotWeapon)]; ok && weapon != nil {
+			weaponImageID = StarterWeaponWorldImage(int(p.SectCode))
+		}
+		p.Equipment.mu.RUnlock()
+	}
+	return scenePlayerSnapshot{
+		CharID:        p.CharID,
+		Name:          p.Name,
+		SpriteID:      modelID,
+		SectID:        p.SectID,
+		SectCode:      sectCode,
+		MapID:         mapID,
+		X:             p.X,
+		Y:             p.Y,
+		Level:         p.Level,
+		PKMode:        p.PK.Mode,
+		Title:         p.Title,
+		RealmBadge:    p.RealmBadge,
+		WeaponImageID: weaponImageID,
+	}, true
+}
+
+func newOtherPlayerAppearancePacket(p scenePlayerSnapshot) *protocol.Packet {
+	modelID := p.SpriteID
+	if modelID <= 0 {
+		modelID = trialPlayerModelID
+	}
+	level := int16(p.Level)
+	if level <= 0 {
+		level = 1
+	}
+	sectCode := p.SectCode
+	if sectCode <= 0 || sectCode > 8 {
+		sectCode = 1
+	}
+	return protocol.NewPacket(protocol.OpOtherPlayerAppearance).
+		AddInt(p.CharID).
+		AddInt(modelID).
+		AddInt(0).
+		AddInt(int32(p.SectID)).
+		AddInt(0).
+		AddInt(0).
+		AddShort(level).
+		AddShort(p.X).
+		AddShort(p.Y).
+		AddShort(0).
+		AddInt(0).
+		AddInt(0).
+		AddByte(0).
+		AddInt(0).
+		AddByte(0).
+		AddInt(0).
+		AddByte(0).
+		AddShort(0).
+		AddString(p.Name).
+		AddByte(0).
+		AddByte(sectCode).
+		AddByte(0).
+		AddByte(0).
+		AddInt(0).
+		AddString("").
+		AddByte(0).
+		AddByte(p.RealmBadge).
+		AddByte(0).
+		AddString(p.Title).
+		AddByte(0)
+}
+
+func newPlayerWingAppearancePacket(charID int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpAppearance).
+		AddByte(1).
+		AddInt(charID).
+		AddByte(0).
+		AddByte(3).
+		AddByte(17).
+		AddInt(9010000).
+		AddByte(40).
+		AddInt(9010000).
+		AddByte(41).
+		AddInt(9020000).
+		AddByte(0)
+}
+
+func newPlayerWeaponAppearancePacket(charID, weaponImageID int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpAppearance).
+		AddByte(1).
+		AddInt(charID).
+		AddByte(4).
+		AddByte(1).
+		AddByte(13).
+		AddInt(weaponImageID).
+		AddByte(0)
+}
+
+func sendPlayerAppearanceLayers(dst *GameSession, charID, weaponImageID int32) {
+	if dst == nil || charID <= 0 {
+		return
+	}
+	_ = dst.SendPacket(newPlayerWingAppearancePacket(charID))
+	_ = dst.SendPacket(newPlayerWeaponAppearancePacket(charID, weaponImageID))
+}
+
+func newPlayerPlacementPacket(charID int32, x, y int16, mapID int32, mode int8) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpMovement).
+		AddInt(charID).
+		AddByte(0).
+		AddByte(mode).
+		AddShort(x).
+		AddShort(y).
+		AddInt(mapID)
+}
+
+func newPlayerLeavePacket(charID int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpCameraAnchor).
+		AddInt(0).
+		AddInt(charID).
+		AddShort(0).
+		AddShort(0).
+		AddShort(0).
+		AddInt(0).
+		AddShort(141)
+}
+
+func sendOtherPlayerToSession(dst *GameSession, other scenePlayerSnapshot) {
+	if dst == nil {
+		return
+	}
+	_ = dst.SendPacket(newOtherPlayerAppearancePacket(other))
+	_ = dst.SendPacket(newPlayerPlacementPacket(other.CharID, other.X, other.Y, other.MapID, 3))
+	sendPlayerAppearanceLayers(dst, other.CharID, other.WeaponImageID)
+}
+
+func broadcastPacketToSessions(recipients []*GameSession, pkt *protocol.Packet) {
+	if pkt == nil || len(recipients) == 0 {
+		return
+	}
+	for _, dst := range recipients {
+		if dst != nil {
+			_ = dst.SendPacket(pkt)
+		}
+	}
+}
+
+func broadcastPlayerLeaveToSessions(recipients []*GameSession, charID, mapID int32) {
+	if len(recipients) == 0 || charID <= 0 {
+		return
+	}
+	leavePkt := newPlayerLeavePacket(charID)
+	despawnPkt := newPlayerPlacementPacket(charID, sceneDespawnCoord, sceneDespawnCoord, mapID, 3)
+	for _, dst := range recipients {
+		if dst != nil {
+			_ = dst.SendPacket(leavePkt)
+			_ = dst.SendPacket(despawnPkt)
+		}
+	}
+}
+
+func (s *GameSession) isClosed() bool {
+	return s == nil || s.closed.Load()
+}
+
+// registerAndSyncSceneEntry 登记玩家入场景并与同图所有其他玩家双向同步外观与站位
+func (s *GameSession) registerAndSyncSceneEntry() {
+	snap, ok := s.snapshotFromPlayer()
+	if !ok {
+		return
+	}
+	GlobalSceneHub.RegisterOrUpdate(s, snap)
+
+	others := GlobalSceneHub.ListOtherPlayers(snap.MapID, snap.CharID)
+	for _, other := range others {
+		if peer, exists := GlobalSceneHub.GetSession(other.CharID); exists && !peer.isClosed() {
+			sendOtherPlayerToSession(s, other)
+		}
+	}
+
+	peers := GlobalSceneHub.ListOtherSessions(snap.MapID, snap.CharID)
+	for _, peer := range peers {
+		if !peer.isClosed() {
+			sendOtherPlayerToSession(peer, snap)
+		}
+	}
+}
+
+// syncExistingScenePlayersToSelf 向当前客户端补充下发同场景全部其他玩家实体
+func (s *GameSession) syncExistingScenePlayersToSelf() {
+	snap, ok := s.snapshotFromPlayer()
+	if !ok {
+		return
+	}
+	GlobalSceneHub.RegisterOrUpdate(s, snap)
+
+	others := GlobalSceneHub.ListOtherPlayers(snap.MapID, snap.CharID)
+	for _, other := range others {
+		if peer, exists := GlobalSceneHub.GetSession(other.CharID); exists && !peer.isClosed() {
+			sendOtherPlayerToSession(s, other)
+		}
+	}
+}
+
+// broadcastSceneMovement 将角色行走落点坐标同步给同地图的其他在线玩家，并在跨越 18 格视野边界时双向补推外观信息
+func (s *GameSession) broadcastSceneMovement(mapID, charID int32, oldX, oldY, x, y int16) {
+	GlobalSceneHub.UpdatePosition(charID, mapID, x, y)
+	selfSnap, hasSelf := s.snapshotFromPlayer()
+	others := GlobalSceneHub.ListOtherEntries(mapID, charID)
+	if len(others) == 0 {
+		return
+	}
+
+	movePkt := newPlayerPlacementPacket(charID, x, y, mapID, 0)
+	for _, other := range others {
+		if other.session == nil || other.session.isClosed() {
+			continue
+		}
+		wasIn := withinSceneAOI(oldX, oldY, other.snapshot.X, other.snapshot.Y)
+		nowIn := withinSceneAOI(x, y, other.snapshot.X, other.snapshot.Y)
+		if !wasIn && nowIn {
+			sendOtherPlayerToSession(s, other.snapshot)
+			if hasSelf {
+				_ = other.session.SendPacket(newOtherPlayerAppearancePacket(selfSnap))
+				sendPlayerAppearanceLayers(other.session, selfSnap.CharID, selfSnap.WeaponImageID)
+			}
+		}
+		_ = other.session.SendPacket(movePkt)
+	}
+}
+
+// broadcastPlayerAppearance 将自身穿戴变更后的羽翼与武器外观图层同步给同地图的其他在线玩家
+func (s *GameSession) broadcastPlayerAppearance() {
+	if s.stage != StageInWorld || s.player == nil || s.scene == nil {
+		return
+	}
+	snap, ok := s.snapshotFromPlayer()
+	if !ok {
+		return
+	}
+	GlobalSceneHub.RegisterOrUpdate(s, snap)
+	for _, peer := range GlobalSceneHub.ListOtherSessions(snap.MapID, snap.CharID) {
+		if !peer.isClosed() {
+			sendPlayerAppearanceLayers(peer, snap.CharID, snap.WeaponImageID)
+		}
+	}
+}
+
+// handleOtherPlayerAppearanceQuery 响应客户端按需查询未知角色外观详情请求（OpCode 1014）
+func (s *GameSession) handleOtherPlayerAppearanceQuery(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil || pkt == nil || len(pkt.Elements) == 0 {
+		return
+	}
+
+	targetVal, ok := pkt.GetInteger(0)
+	if !ok {
+		return
+	}
+	targetID := int32(targetVal)
+	if targetID <= 0 || targetID == s.player.CharID {
+		return
+	}
+
+	selfSnap, ok := s.snapshotFromPlayer()
+	if !ok {
+		return
+	}
+
+	targetSnap, found := GlobalSceneHub.GetSnapshot(targetID)
+	if !found || targetSnap.MapID != selfSnap.MapID {
+		return
+	}
+
+	sendOtherPlayerToSession(s, targetSnap)
+}

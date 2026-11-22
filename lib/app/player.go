@@ -6,7 +6,12 @@ import (
 	"log"
 	"math"
 	"net"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
+	"tw_wind/config"
+	"tw_wind/lib/npc"
 )
 
 // 四大种族定义
@@ -372,21 +377,22 @@ type EquipSlot int8
 
 const (
 	EquipSlotNone     EquipSlot = 0  // 非装备或未装备
-	EquipSlotHelmet   EquipSlot = 1  // 头部/头盔
-	EquipSlotNecklace EquipSlot = 2  // 项链
-	EquipSlotArmor    EquipSlot = 3  // 衣服/铠甲
-	EquipSlotBelt     EquipSlot = 4  // 腰带
-	EquipSlotGloves   EquipSlot = 5  // 护手/护腕
-	EquipSlotRingLeft EquipSlot = 6  // 左戒指
-	EquipSlotCloak    EquipSlot = 7  // 披风/斗篷
-	EquipSlotShield   EquipSlot = 8  // 副手/盾牌
-	EquipSlotPants    EquipSlot = 9  // 裤子/护腿
-	EquipSlotShoes    EquipSlot = 10 // 鞋子
-	EquipSlotRingRgt  EquipSlot = 11 // 右戒指
-	EquipSlotWing     EquipSlot = 12 // 翅膀/羽翼
-	EquipSlotWeapon   EquipSlot = 13 // 主手武器
-	EquipSlotTalisman EquipSlot = 15 // 护符/玉佩/灵佩，对应协议槽位 15
-	EquipSlotArtifact EquipSlot = 17 // 法宝/神器
+	EquipSlotHelmet   EquipSlot = 1  // 头盔类（头部，对应客户端槽位 1）
+	EquipSlotShoulder EquipSlot = 2  // 肩甲类（护肩，对应客户端槽位 2）
+	EquipSlotArmor    EquipSlot = 3  // 盔甲类（衣服，对应客户端槽位 3）
+	EquipSlotBelt     EquipSlot = 4  // 腰带类（腰带，对应客户端槽位 4）
+	EquipSlotPants    EquipSlot = 5  // 裤子类（护腿，对应客户端槽位 5）
+	EquipSlotNecklace EquipSlot = 6  // 项链类（项链，对应客户端槽位 6）
+	EquipSlotCloak    EquipSlot = 7  // 披风类（披风，对应客户端槽位 7）
+	EquipSlotBracer   EquipSlot = 8  // 护腕类（护腕，对应客户端槽位 8）
+	EquipSlotGloves   EquipSlot = 9  // 手套类（手套，对应客户端槽位 9）
+	EquipSlotShoes    EquipSlot = 10 // 靴子类（鞋子，对应客户端槽位 10）
+	EquipSlotRingLeft EquipSlot = 11 // 戒指类（戒指，对应客户端槽位 11）
+	EquipSlotRingRgt  EquipSlot = 12 // 饰品类（耳环/玉佩，对应客户端槽位 12）
+	EquipSlotWeapon   EquipSlot = 13 // 武器类（主手武器，对应客户端槽位 13）
+	EquipSlotTalisman EquipSlot = 15 // 法宝/仙衣类（法宝，对应客户端槽位 15）
+	EquipSlotArtifact EquipSlot = 15 // 法宝/神器兼容别名（对应客户端槽位 15）
+	EquipSlotWing     EquipSlot = 17 // 翅膀类（羽翼，对应客户端槽位 17）
 )
 
 // ItemType 物品大类定义
@@ -466,6 +472,23 @@ func (item *Item) GetTotalStats() CombatStats {
 	total.Add(item.AppraisalStats)
 
 	return total
+}
+
+// CalculateScore 计算装备综合战力评分
+func (item *Item) CalculateScore() int32 {
+	if item == nil {
+		return 0
+	}
+	stats := item.GetTotalStats()
+	score := stats.PhysAtk*2 + stats.MagAtk*2 + stats.PhysDef*2 + stats.MagDef*2 + stats.MaxHP/5 + int32(stats.Speed)*3
+	if item.Quality > 0 {
+		score = int32(float64(score) * (1.0 + float64(item.Quality)*0.1))
+	}
+	if item.EnhanceLevel > 0 {
+		score += int32(item.EnhanceLevel) * 50
+	}
+	item.Score = score
+	return score
 }
 
 // GetTotalBonusPoints 获取装备基础与鉴定附加的完整五维点数
@@ -1042,15 +1065,16 @@ func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, nam
 	sectCode := int8(sectID / 10)
 	raceCode := int8(sectID % 10)
 
+	now := time.Now()
 	p := &Player{
-		Conn:      conn,
-		AccountID: accountID,
-		SlotIndex: slotIndex,
+		Conn:          conn,
+		AccountID:     accountID,
+		SlotIndex:     slotIndex,
 		Revision:      1,
 		CharID:        charID,
 		Name:          name,
 		AccountStatus: 0,
-		CreateTime:    1700000000000,
+		CreateTime:    now.UnixMilli(),
 		SectID:        sectID,
 		SectCode:      sectCode,
 		RaceCode:      raceCode,
@@ -1061,7 +1085,7 @@ func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, nam
 		TitleID:       1001,
 		TitleBonus:    CombatStats{MaxHP: 50},
 		UnlockedTitles: map[int32]int64{
-			1001: 1700000000,
+			1001: now.Unix(),
 		},
 		RealmBadge:   9,
 		Level:        1,
@@ -1237,7 +1261,10 @@ func (p *Player) RecalculateStats() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.TotalStats = p.GetTotalStats()
+	if p.Equipment != nil {
+		p.Build.EquipmentBonus = p.Equipment.GetBonusPoints()
+	}
+	p.TotalStats = p.computeTotalStatsLocked()
 
 	if p.HP > p.TotalStats.MaxHP || p.HP == 0 {
 		p.HP = p.TotalStats.MaxHP
@@ -1252,13 +1279,19 @@ func (p *Player) RecalculateStats() {
 
 // GetTotalStats 计算并返回角色当前的最终完整战斗攻防数值
 func (p *Player) GetTotalStats() CombatStats {
-	// 汇总已穿装备所附带的五维点数加成并同步至方案面板
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.computeTotalStatsLocked()
+}
+
+func (p *Player) computeTotalStatsLocked() CombatStats {
+	build := p.Build
 	if p.Equipment != nil {
-		p.Build.EquipmentBonus = p.Equipment.GetBonusPoints()
+		build.EquipmentBonus = p.Equipment.GetBonusPoints()
 	}
 
 	// 以种族专属成长加点为基础基底
-	total := p.Build.GetBonusStats(p.RaceCode, p.Level)
+	total := build.GetBonusStats(p.RaceCode, p.Level)
 
 	// 累加外挂修饰器（已穿装备、魔精槽等）
 	for _, mod := range p.Modifiers {
@@ -1320,8 +1353,10 @@ func (p *Player) FormatAttributeTabStrings() []string {
 		stats = p.GetTotalStats()
 	}
 
-	tab0 := fmt.Sprintf("0*0等级：%d_称号：%s_生命：%d/%d_法力：%d/%d_怒气：%d/%d_转世：%s_升级经验：%d_实际经验：%d",
+	power := p.CalculateCombatPower()
+	tab0 := fmt.Sprintf("0*0等级：%d_战力：%d_称号：%s_生命：%d/%d_法力：%d/%d_怒气：%d/%d_转世：%s_升级经验：%d_实际经验：%d",
 		p.Level,
+		power,
 		p.Title,
 		p.HP, stats.MaxHP,
 		p.MP, stats.MaxMP,
@@ -1429,21 +1464,26 @@ func (pet *Pet) ToCombatUnit(unitID int32) *CombatUnit {
 
 // PlayerManager 在线玩家连接池与顶号管理器
 type PlayerManager struct {
-	mu      sync.RWMutex
-	players map[int64]*Player
+	mu       sync.RWMutex
+	players  map[int64]*Player
+	sessions map[int64]*GameSession
 }
 
 var OnlinePlayers = &PlayerManager{
-	players: make(map[int64]*Player),
+	players:  make(map[int64]*Player),
+	sessions: make(map[int64]*GameSession),
 }
 
+// OnPlayerLogin 注册在线角色；若存在旧连接则触发顶号关闭
 func (pm *PlayerManager) OnPlayerLogin(accountID int64, newPlayer *Player) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
-	if oldPlayer, exists := pm.players[accountID]; exists {
-		log.Printf("[PlayerManager] 账号 %d 触发顶号，强制断开旧连接: %s", accountID, oldPlayer.Conn.RemoteAddr())
-		_ = oldPlayer.Conn.Close()
+	if oldPlayer, exists := pm.players[accountID]; exists && oldPlayer != nil {
+		if oldPlayer.Conn != nil {
+			log.Printf("[PlayerManager] 账号 %d 触发顶号，强制断开旧连接: %s", accountID, oldPlayer.Conn.RemoteAddr())
+			_ = oldPlayer.Conn.Close()
+		}
 	}
 
 	pm.players[accountID] = newPlayer
@@ -1451,12 +1491,907 @@ func (pm *PlayerManager) OnPlayerLogin(accountID int64, newPlayer *Player) {
 		accountID, newPlayer.Name, newPlayer.RaceName(), newPlayer.SectName(), newPlayer.Level)
 }
 
+// OnPlayerLogout 从在线玩家列表中注销指定账号
 func (pm *PlayerManager) OnPlayerLogout(accountID int64) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	delete(pm.players, accountID)
+	delete(pm.sessions, accountID)
 	log.Printf("[PlayerManager] 账号 %d 已从在线列表中注销", accountID)
 }
+
+// KickExistingSession 踢出同账号既有在线会话并等待其完成下线存档清理
+func (pm *PlayerManager) KickExistingSession(accountID int64, current *GameSession) {
+	if accountID <= 0 {
+		return
+	}
+	pm.mu.Lock()
+	oldSession := pm.sessions[accountID]
+	var oldConn net.Conn
+	if oldSession != nil && oldSession != current {
+		delete(pm.sessions, accountID)
+		delete(pm.players, accountID)
+	} else if oldSession == nil {
+		if oldPlayer, ok := pm.players[accountID]; ok && oldPlayer != nil && oldPlayer.Conn != nil && (current == nil || oldPlayer.Conn != current.conn) {
+			oldConn = oldPlayer.Conn
+			delete(pm.players, accountID)
+		}
+	}
+	pm.mu.Unlock()
+
+	if oldSession != nil && oldSession != current {
+		log.Printf("[PlayerManager] 账号 %d 触发顶号，等待旧会话存档并断开", accountID)
+		oldSession.Close()
+		return
+	}
+	if oldConn != nil {
+		_ = oldConn.Close()
+	}
+}
+
+// RegisterSession 绑定当前账号的活跃会话与角色实例
+func (pm *PlayerManager) RegisterSession(accountID int64, s *GameSession, newPlayer *Player) {
+	if accountID <= 0 || newPlayer == nil {
+		return
+	}
+	pm.mu.Lock()
+	var staleConn net.Conn
+	if oldPlayer, exists := pm.players[accountID]; exists && oldPlayer != nil && oldPlayer != newPlayer && oldPlayer.Conn != nil {
+		if s == nil || oldPlayer.Conn != s.conn {
+			staleConn = oldPlayer.Conn
+		}
+	}
+	pm.players[accountID] = newPlayer
+	if s != nil {
+		pm.sessions[accountID] = s
+	}
+	pm.mu.Unlock()
+
+	if staleConn != nil {
+		_ = staleConn.Close()
+	}
+	log.Printf("[PlayerManager] 账号 %d (%s, %s-%s, 等级: %d) 成功上线",
+		accountID, newPlayer.Name, newPlayer.RaceName(), newPlayer.SectName(), newPlayer.Level)
+}
+
+// UnregisterSession 仅当在线表仍指向当前会话或角色时才执行注销，防止旧连接误删新连接
+func (pm *PlayerManager) UnregisterSession(accountID int64, s *GameSession, p *Player) {
+	if accountID <= 0 {
+		return
+	}
+	removed := false
+	pm.mu.Lock()
+	if curSess, ok := pm.sessions[accountID]; ok && curSess == s {
+		delete(pm.sessions, accountID)
+		removed = true
+	}
+	if curPlayer, ok := pm.players[accountID]; ok && (p == nil || curPlayer == p) {
+		delete(pm.players, accountID)
+		removed = true
+	}
+	pm.mu.Unlock()
+
+	if removed {
+		log.Printf("[PlayerManager] 账号 %d 已从在线列表中注销", accountID)
+	}
+}
+
+// CloseAllSessions 在停服阶段优雅关闭全部活跃在线会话并落盘存档
+func (pm *PlayerManager) CloseAllSessions() {
+	pm.mu.RLock()
+	active := make([]*GameSession, 0, len(pm.sessions))
+	for _, s := range pm.sessions {
+		if s != nil {
+			active = append(active, s)
+		}
+	}
+	pm.mu.RUnlock()
+
+	for _, s := range active {
+		s.Close()
+	}
+}
+
+// GetID 返回玩家全局唯一角色编号
+func (p *Player) GetID() int32 {
+	return p.CharID
+}
+
+// GetName 返回玩家角色名称
+func (p *Player) GetName() string {
+	return p.Name
+}
+
+// GetLevel 返回玩家当前修为等级
+func (p *Player) GetLevel() int8 {
+	return p.Level
+}
+
+// GetSilver 返回玩家当前流通银两余额
+func (p *Player) GetSilver() int64 {
+	return p.Wealth.SilverCoins
+}
+
+// AddSilver 增加玩家流通银两
+func (p *Player) AddSilver(amount int64) {
+	if amount <= 0 {
+		return
+	}
+	p.Wealth.SilverCoins += amount
+}
+
+// DeductSilver 扣减玩家流通银两，余额不足时返回 false
+func (p *Player) DeductSilver(amount int64) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p.Wealth.SilverCoins < amount {
+		return false
+	}
+	p.Wealth.SilverCoins -= amount
+	return true
+}
+
+// GetExp 返回玩家当前累积经验
+func (p *Player) GetExp() int64 {
+	return p.Exp
+}
+
+// AddExp 增加玩家经验
+func (p *Player) AddExp(amount int64) {
+	if amount <= 0 {
+		return
+	}
+	p.Exp += amount
+}
+
+// GetPosition 返回玩家当前地图场景编号与坐标
+func (p *Player) GetPosition() (int32, int16, int16) {
+	return p.MapID, p.X, p.Y
+}
+
+// GetCrystals 获取玩家当前所持仙晶余额
+func (p *Player) GetCrystals() int32 {
+	return p.Wealth.ImmortalCrystals
+}
+
+// AddCrystals 增加玩家仙晶余额
+func (p *Player) AddCrystals(amount int32) {
+	if amount <= 0 {
+		return
+	}
+	p.Wealth.ImmortalCrystals += amount
+}
+
+// DeductCrystals 扣除玩家仙晶，余额不足时返回 false
+func (p *Player) DeductCrystals(amount int32) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p.Wealth.ImmortalCrystals < amount {
+		return false
+	}
+	p.Wealth.ImmortalCrystals -= amount
+	return true
+}
+
+// EquipItem 将装备直接装配至玩家对应装备槽位并重新计算全套属性
+func (p *Player) EquipItem(item *Item) *Item {
+	if item == nil || p.Equipment == nil {
+		return nil
+	}
+	item.IsIdentified = true
+	item.CalculateScore()
+
+	p.Equipment.mu.Lock()
+	oldItem := p.Equipment.Slots[int16(item.Slot)]
+	p.Equipment.Slots[int16(item.Slot)] = item
+	p.Equipment.mu.Unlock()
+
+	p.RecalculateStats()
+	return oldItem
+}
+
+// GetFirstEquippedItem 获取玩家身上当前穿戴的首件装备（优先主手武器，次选防具）
+func (p *Player) GetFirstEquippedItem() (*Item, bool) {
+	if p.Equipment == nil {
+		return nil, false
+	}
+	p.Equipment.mu.RLock()
+	defer p.Equipment.mu.RUnlock()
+
+	if weapon, ok := p.Equipment.Slots[int16(EquipSlotWeapon)]; ok && weapon != nil {
+		return weapon, true
+	}
+
+	for _, it := range p.Equipment.Slots {
+		if it != nil {
+			return it, true
+		}
+	}
+	return nil, false
+}
+
+// EnhanceFirstEquippedItem 为玩家当前穿戴的首件装备进行强化升级
+func (p *Player) EnhanceFirstEquippedItem() (*Item, error) {
+	item, ok := p.GetFirstEquippedItem()
+	if !ok || item == nil {
+		return nil, fmt.Errorf("身上尚未穿戴任何装备")
+	}
+
+	item.EnhanceLevel++
+	// 每次强化升级不仅触发基础 5% 增幅，还叠加固定成长攻防数值
+	if item.Slot == EquipSlotWeapon {
+		item.Stats.PhysAtk += 30
+		item.Stats.MagAtk += 30
+		item.Stats.Hit += 5
+	} else {
+		item.Stats.PhysDef += 25
+		item.Stats.MagDef += 25
+		item.Stats.MaxHP += 120
+	}
+	item.CalculateScore()
+
+	p.RecalculateStats()
+	return item, nil
+}
+
+// CalculateCombatPower 综合计算角色整体战斗力评分
+func (p *Player) CalculateCombatPower() int32 {
+	stats := p.TotalStats
+	if stats.MaxHP == 0 {
+		stats = p.GetTotalStats()
+	}
+
+	power := int32(0)
+	power += stats.PhysAtk * 2
+	power += stats.MagAtk * 2
+	power += int32(float64(stats.PhysDef) * 1.5)
+	power += int32(float64(stats.MagDef) * 1.5)
+	power += stats.MaxHP / 5
+	power += stats.MaxMP / 10
+	power += int32(stats.Speed) * 2
+	power += int32(stats.Hit) + int32(stats.Dodge)
+	power += int32(stats.PhysCrit+stats.MagCrit) / 10
+
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		for _, item := range p.Equipment.Slots {
+			if item != nil {
+				power += item.CalculateScore()
+			}
+		}
+		p.Equipment.mu.RUnlock()
+	}
+
+	return power
+}
+
+var globalItemSeq int64 = 10000
+
+func init() {
+	globalItemSeq = (time.Now().Unix()%100000)*10000 + 10000
+}
+
+// NextItemInstanceID 生成全局递增且始终在正向 int32 安全区间的物品流水号
+func NextItemInstanceID() int64 {
+	for {
+		cur := atomic.LoadInt64(&globalItemSeq)
+		next := cur + 1
+		if next >= math.MaxInt32-10000 || next <= 0 {
+			next = 10001
+		}
+		if atomic.CompareAndSwapInt64(&globalItemSeq, cur, next) {
+			return next
+		}
+	}
+}
+
+// FindEquippedItem 在已穿装备栏按流水号或模板编号检索装备实体
+func (p *Player) FindEquippedItem(id int64) (*Item, int16, bool) {
+	if p == nil || p.Equipment == nil {
+		return nil, 0, false
+	}
+	p.Equipment.mu.RLock()
+	defer p.Equipment.mu.RUnlock()
+
+	for slot, it := range p.Equipment.Slots {
+		if it != nil && (it.InstanceID == id || int32(it.InstanceID) == int32(id)) {
+			return it, slot, true
+		}
+	}
+	for slot, it := range p.Equipment.Slots {
+		if it != nil && it.TemplateID == int32(id) {
+			return it, slot, true
+		}
+	}
+	return nil, 0, false
+}
+
+// FindBagItem 在随身背包中按流水号或模板编号检索物品实体
+func (p *Player) FindBagItem(id int64) (*Item, int16, bool) {
+	if p == nil || p.Bag == nil {
+		return nil, 0, false
+	}
+	p.Bag.mu.RLock()
+	defer p.Bag.mu.RUnlock()
+
+	for slot, it := range p.Bag.Slots {
+		if it != nil && (it.InstanceID == id || int32(it.InstanceID) == int32(id)) {
+			return it, slot, true
+		}
+	}
+	for slot, it := range p.Bag.Slots {
+		if it != nil && it.TemplateID == int32(id) {
+			return it, slot, true
+		}
+	}
+	return nil, 0, false
+}
+
+// FindItem 在角色已穿装备或随身背包中按流水号或模板编号查找物品实体
+func (p *Player) FindItem(id int64) (*Item, bool, int16, bool) {
+	if it, slot, ok := p.FindEquippedItem(id); ok {
+		return it, true, slot, true
+	}
+	if it, slot, ok := p.FindBagItem(id); ok {
+		return it, false, slot, true
+	}
+	return nil, false, 0, false
+}
+
+// AddBagItem 将物品放入随身背包首个未占用的空格
+func (p *Player) AddBagItem(item *Item) (int16, error) {
+	if p == nil || p.Bag == nil {
+		return 0, fmt.Errorf("随身背包尚未就绪")
+	}
+	if item == nil {
+		return 0, fmt.Errorf("物品为空")
+	}
+
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	capacity := p.Bag.Capacity
+	if capacity <= 0 {
+		capacity = 40
+	}
+
+	for i := int16(1); i <= capacity; i++ {
+		if _, occupied := p.Bag.Slots[i]; !occupied {
+			p.Bag.Slots[i] = item
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("随身背包已满，无法容纳更多物品")
+}
+
+// MoveBagItem 在角色随身背包中移动或互换两个槽位的物品
+func (p *Player) MoveBagItem(fromGridSlot int16, toGridSlot int16, id1 int64, id2 int64) bool {
+	if p == nil || p.Bag == nil {
+		return false
+	}
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	fromKey := fromGridSlot + 1
+	toKey := toGridSlot + 1
+
+	if id1 > 0 {
+		for slot, it := range p.Bag.Slots {
+			if it != nil && (it.InstanceID == id1 || int32(it.InstanceID) == int32(id1)) {
+				fromKey = slot
+				break
+			}
+		}
+	}
+
+	item1, exists1 := p.Bag.Slots[fromKey]
+	if !exists1 || item1 == nil {
+		return false
+	}
+
+	var item2 *Item
+	if id2 > 0 {
+		for slot, it := range p.Bag.Slots {
+			if it != nil && (it.InstanceID == id2 || int32(it.InstanceID) == int32(id2)) {
+				toKey = slot
+				item2 = it
+				break
+			}
+		}
+	} else {
+		item2 = p.Bag.Slots[toKey]
+	}
+
+	p.Bag.Slots[toKey] = item1
+	if item2 != nil {
+		p.Bag.Slots[fromKey] = item2
+	} else {
+		delete(p.Bag.Slots, fromKey)
+	}
+
+	return true
+}
+
+// OrganizeBag 对随身背包进行紧凑重排，将有效物品归拢至靠前的连续槽位
+func (p *Player) OrganizeBag() []*Item {
+	if p == nil || p.Bag == nil {
+		return nil
+	}
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	var items []*Item
+	capacity := p.Bag.Capacity
+	if capacity <= 0 {
+		capacity = 40
+	}
+	for i := int16(1); i <= capacity; i++ {
+		if it, ok := p.Bag.Slots[i]; ok && it != nil {
+			items = append(items, it)
+		}
+	}
+
+	p.Bag.Slots = make(map[int16]*Item)
+	for idx, it := range items {
+		p.Bag.Slots[int16(idx+1)] = it
+	}
+
+	return items
+}
+
+// EquipItemFromBag 从随身背包中穿戴装备至对应装备栏位，若已有装备则自动替换回收至背包
+func (p *Player) EquipItemFromBag(instanceID int64) (*Item, *Item, error) {
+	if p == nil || p.Bag == nil || p.Equipment == nil {
+		return nil, nil, fmt.Errorf("角色装备系统未就绪")
+	}
+
+	p.Bag.mu.Lock()
+	var bagSlot int16 = -1
+	var targetItem *Item
+	for slot, it := range p.Bag.Slots {
+		if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID) || it.TemplateID == int32(instanceID)) {
+			bagSlot = slot
+			targetItem = it
+			break
+		}
+	}
+
+	if targetItem == nil {
+		p.Bag.mu.Unlock()
+		return nil, nil, fmt.Errorf("随身背包中未找到该物品")
+	}
+
+	if tpl, ok := config.GetEquipmentTemplate(targetItem.TemplateID); ok && tpl.Slot > 0 {
+		targetItem.Slot = EquipSlot(tpl.Slot)
+	}
+
+	if targetItem.Slot <= 0 || targetItem.Slot > 17 {
+		p.Bag.mu.Unlock()
+		return nil, nil, fmt.Errorf("该物品不可作为装备穿戴")
+	}
+
+	delete(p.Bag.Slots, bagSlot)
+	p.Bag.mu.Unlock()
+
+	targetItem.IsIdentified = true
+	targetItem.CalculateScore()
+
+	p.Equipment.mu.Lock()
+	oldItem := p.Equipment.Slots[int16(targetItem.Slot)]
+	p.Equipment.Slots[int16(targetItem.Slot)] = targetItem
+	p.Equipment.mu.Unlock()
+
+	if oldItem != nil {
+		p.Bag.mu.Lock()
+		p.Bag.Slots[bagSlot] = oldItem
+		p.Bag.mu.Unlock()
+	}
+
+	p.RecalculateStats()
+	return targetItem, oldItem, nil
+}
+
+// UnequipItemToBag 将已穿戴装备卸下并收回随身背包
+func (p *Player) UnequipItemToBag(slot EquipSlot, instanceID int64) (*Item, error) {
+	if p == nil || p.Bag == nil || p.Equipment == nil {
+		return nil, fmt.Errorf("角色装备系统未就绪")
+	}
+
+	p.Bag.mu.RLock()
+	bagCount := len(p.Bag.Slots)
+	capVal := int(p.Bag.Capacity)
+	p.Bag.mu.RUnlock()
+	if bagCount >= capVal {
+		return nil, fmt.Errorf("随身背包已满，请先清理包裹空间")
+	}
+
+	p.Equipment.mu.Lock()
+	var targetItem *Item
+	targetSlot := int16(slot)
+	if targetSlot > 0 {
+		targetItem = p.Equipment.Slots[targetSlot]
+		if targetItem != nil && instanceID > 0 && targetItem.InstanceID != instanceID && int32(targetItem.InstanceID) != int32(instanceID) && targetItem.TemplateID != int32(instanceID) {
+			targetItem = nil
+		}
+	}
+	if targetItem == nil && instanceID > 0 {
+		for s, it := range p.Equipment.Slots {
+			if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID) || it.TemplateID == int32(instanceID)) {
+				targetSlot = s
+				targetItem = it
+				break
+			}
+		}
+	}
+
+	if targetItem == nil {
+		p.Equipment.mu.Unlock()
+		return nil, fmt.Errorf("未找到穿戴在身的对应装备")
+	}
+
+	delete(p.Equipment.Slots, targetSlot)
+	p.Equipment.mu.Unlock()
+
+	if _, err := p.AddBagItem(targetItem); err != nil {
+		p.Equipment.mu.Lock()
+		p.Equipment.Slots[targetSlot] = targetItem
+		p.Equipment.mu.Unlock()
+		return nil, err
+	}
+
+	p.RecalculateStats()
+	return targetItem, nil
+}
+
+// EquipGear 满足 npc.PlayerBridge 接口，将购买或获得的装备装配上身，若已有旧装备则替换回背包
+func (p *Player) EquipGear(info npc.EquippedItemInfo) error {
+	instID := info.InstanceID
+	if instID <= 0 {
+		instID = NextItemInstanceID()
+	}
+	item := &Item{
+		InstanceID:    instID,
+		TemplateID:    info.TemplateID,
+		Name:          info.Name,
+		Type:          ItemTypeEquip,
+		Slot:          EquipSlot(info.Slot),
+		Quality:       5,
+		IsIdentified:  true,
+		Durability:    200,
+		MaxDurability: 200,
+		Stats: CombatStats{
+			MaxHP:   info.Stats.MaxHP,
+			MaxMP:   info.Stats.MaxMP,
+			PhysAtk: info.Stats.PhysAtk,
+			PhysDef: info.Stats.PhysDef,
+			MagAtk:  info.Stats.MagAtk,
+			MagDef:  info.Stats.MagDef,
+			Speed:   info.Stats.Speed,
+		},
+	}
+
+	if tpl, ok := config.GetEquipmentTemplate(info.TemplateID); ok {
+		if item.Name == "" {
+			item.Name = tpl.Name
+		}
+		if item.Slot <= 0 {
+			item.Slot = EquipSlot(tpl.Slot)
+		}
+		if tpl.MaxDurability > 0 {
+			item.MaxDurability = tpl.MaxDurability
+			item.Durability = tpl.MaxDurability
+		}
+		if item.Stats.PhysAtk == 0 && tpl.PhysAtk > 0 {
+			item.Stats.PhysAtk = tpl.PhysAtk
+		}
+		if item.Stats.MagAtk == 0 && tpl.MagAtk > 0 {
+			item.Stats.MagAtk = tpl.MagAtk
+		}
+		if item.Stats.PhysDef == 0 && tpl.PhysDef > 0 {
+			item.Stats.PhysDef = tpl.PhysDef
+		}
+		if item.Stats.MagDef == 0 && tpl.MagDef > 0 {
+			item.Stats.MagDef = tpl.MagDef
+		}
+		if item.Stats.MaxHP == 0 && tpl.MaxHP > 0 {
+			item.Stats.MaxHP = tpl.MaxHP
+		}
+		if item.Stats.MaxMP == 0 && tpl.MaxMP > 0 {
+			item.Stats.MaxMP = tpl.MaxMP
+		}
+		if item.Stats.Speed == 0 && tpl.Speed > 0 {
+			item.Stats.Speed = int16(tpl.Speed)
+		}
+	}
+
+	oldItem := p.EquipItem(item)
+	if oldItem != nil {
+		_, _ = p.AddBagItem(oldItem)
+	}
+	return nil
+}
+
+// AddBagGear 满足 npc.PlayerBridge 接口，将购买或获得的装备直接放入角色随身背包
+func (p *Player) AddBagGear(info npc.EquippedItemInfo) error {
+	instID := info.InstanceID
+	if instID <= 0 {
+		instID = NextItemInstanceID()
+	}
+	item := &Item{
+		InstanceID:    instID,
+		TemplateID:    info.TemplateID,
+		Name:          info.Name,
+		Type:          ItemTypeEquip,
+		Slot:          EquipSlot(info.Slot),
+		Quality:       5,
+		IsIdentified:  true,
+		Durability:    200,
+		MaxDurability: 200,
+		Stats: CombatStats{
+			MaxHP:   info.Stats.MaxHP,
+			MaxMP:   info.Stats.MaxMP,
+			PhysAtk: info.Stats.PhysAtk,
+			PhysDef: info.Stats.PhysDef,
+			MagAtk:  info.Stats.MagAtk,
+			MagDef:  info.Stats.MagDef,
+			Speed:   info.Stats.Speed,
+		},
+	}
+
+	if tpl, ok := config.GetEquipmentTemplate(info.TemplateID); ok {
+		if item.Name == "" {
+			item.Name = tpl.Name
+		}
+		if item.Slot <= 0 {
+			item.Slot = EquipSlot(tpl.Slot)
+		}
+		if tpl.MaxDurability > 0 {
+			item.MaxDurability = tpl.MaxDurability
+			item.Durability = tpl.MaxDurability
+		}
+		if item.Stats.PhysAtk == 0 && tpl.PhysAtk > 0 {
+			item.Stats.PhysAtk = tpl.PhysAtk
+		}
+		if item.Stats.MagAtk == 0 && tpl.MagAtk > 0 {
+			item.Stats.MagAtk = tpl.MagAtk
+		}
+		if item.Stats.PhysDef == 0 && tpl.PhysDef > 0 {
+			item.Stats.PhysDef = tpl.PhysDef
+		}
+		if item.Stats.MagDef == 0 && tpl.MagDef > 0 {
+			item.Stats.MagDef = tpl.MagDef
+		}
+		if item.Stats.MaxHP == 0 && tpl.MaxHP > 0 {
+			item.Stats.MaxHP = tpl.MaxHP
+		}
+		if item.Stats.MaxMP == 0 && tpl.MaxMP > 0 {
+			item.Stats.MaxMP = tpl.MaxMP
+		}
+		if item.Stats.Speed == 0 && tpl.Speed > 0 {
+			item.Stats.Speed = int16(tpl.Speed)
+		}
+	}
+
+	item.CalculateScore()
+	_, err := p.AddBagItem(item)
+	return err
+}
+
+// AddBagConsumable 满足 npc.PlayerBridge 接口，将购买或获赠的消耗品/杂货叠加或放入随身背包
+func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, description string) error {
+	if count <= 0 {
+		return nil
+	}
+	if p == nil || p.Bag == nil {
+		return fmt.Errorf("随身背包尚未就绪")
+	}
+
+	const defaultMaxStack int32 = 99
+	p.Bag.mu.Lock()
+	for _, it := range p.Bag.Slots {
+		if it == nil || it.TemplateID != prototypeID || it.Type == ItemTypeEquip {
+			continue
+		}
+		maxStack := it.MaxStack
+		if maxStack <= 0 {
+			maxStack = defaultMaxStack
+		}
+		if it.Count+count <= maxStack {
+			it.Count += count
+			p.Bag.mu.Unlock()
+			return nil
+		}
+	}
+	p.Bag.mu.Unlock()
+
+	item := &Item{
+		InstanceID: NextItemInstanceID(),
+		TemplateID: prototypeID,
+		Name:       name,
+		Type:       ItemTypeConsumable,
+		Slot:       EquipSlotNone,
+		Count:      count,
+		MaxStack:   defaultMaxStack,
+	}
+	if prototypeID == 1000001 || strings.Contains(name, "金创药") {
+		item.Stats.MaxHP = 300
+	} else if prototypeID == 1000002 || strings.Contains(name, "回气丹") {
+		item.Stats.MaxMP = 150
+	}
+	if description != "" {
+		item.Ext = map[string]any{"description": description}
+	}
+	_, err := p.AddBagItem(item)
+	return err
+}
+
+// ConsumeBagConsumable 在随身背包中按流水号或模板编号检索并消耗一件非装备消耗品
+func (p *Player) ConsumeBagConsumable(id int64) (*Item, bool) {
+	if p == nil || p.Bag == nil || id <= 0 {
+		return nil, false
+	}
+
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	consumeAt := func(slot int16, it *Item) (*Item, bool) {
+		if it.Count > 1 {
+			it.Count--
+		} else {
+			delete(p.Bag.Slots, slot)
+		}
+		return it, true
+	}
+
+	for slot, it := range p.Bag.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone {
+			continue
+		}
+		if it.InstanceID == id || int32(it.InstanceID) == int32(id) {
+			return consumeAt(slot, it)
+		}
+	}
+	for slot, it := range p.Bag.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone {
+			continue
+		}
+		if it.TemplateID == int32(id) {
+			return consumeAt(slot, it)
+		}
+	}
+	return nil, false
+}
+
+func (p *Player) dailyClaimCountLocked(key string) int {
+	if p.ExtData == nil {
+		return 0
+	}
+	raw, ok := p.ExtData["daily_claims"]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch claims := raw.(type) {
+	case map[string]int:
+		return claims[key]
+	case map[string]any:
+		switch val := claims[key].(type) {
+		case float64:
+			return int(val)
+		case int:
+			return val
+		case int64:
+			return int(val)
+		}
+	}
+	return 0
+}
+
+// CanClaimDailyReward 满足 npc.PlayerBridge 接口，校验今日在该 NPC 处的领取次数是否未达上限
+func (p *Player) CanClaimDailyReward(npcID int32, maxDaily int) bool {
+	if p == nil || maxDaily <= 0 {
+		return true
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	key := fmt.Sprintf("%s:%d", time.Now().Format("2006-01-02"), npcID)
+	return p.dailyClaimCountLocked(key) < maxDaily
+}
+
+// RecordDailyRewardClaim 满足 npc.PlayerBridge 接口，记录角色今日在该 NPC 处领取奖励的次数
+func (p *Player) RecordDailyRewardClaim(npcID int32) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.ExtData == nil {
+		p.ExtData = make(map[string]any)
+	}
+	key := fmt.Sprintf("%s:%d", time.Now().Format("2006-01-02"), npcID)
+	claims := make(map[string]int)
+	switch existing := p.ExtData["daily_claims"].(type) {
+	case map[string]int:
+		for k, v := range existing {
+			claims[k] = v
+		}
+	case map[string]any:
+		for k, v := range existing {
+			switch val := v.(type) {
+			case float64:
+				claims[k] = int(val)
+			case int:
+				claims[k] = val
+			case int64:
+				claims[k] = int(val)
+			}
+		}
+	}
+	claims[key]++
+	p.ExtData["daily_claims"] = claims
+}
+
+// GetFirstGear 满足 npc.PlayerBridge 接口，获取穿戴的首件装备简明信息
+func (p *Player) GetFirstGear() (*npc.EquippedItemInfo, bool) {
+	it, ok := p.GetFirstEquippedItem()
+	if !ok || it == nil {
+		return nil, false
+	}
+	stats := it.GetTotalStats()
+	return &npc.EquippedItemInfo{
+		InstanceID:   it.InstanceID,
+		TemplateID:   it.TemplateID,
+		Name:         it.Name,
+		Slot:         int8(it.Slot),
+		EnhanceLevel: it.EnhanceLevel,
+		Score:        it.Score,
+		Stats: npc.CombatStats{
+			MaxHP:   stats.MaxHP,
+			MaxMP:   stats.MaxMP,
+			PhysAtk: stats.PhysAtk,
+			PhysDef: stats.PhysDef,
+			MagAtk:  stats.MagAtk,
+			MagDef:  stats.MagDef,
+			Speed:   stats.Speed,
+		},
+	}, true
+}
+
+// EnhanceGear 满足 npc.PlayerBridge 接口，执行神铸强化升级
+func (p *Player) EnhanceGear() (*npc.EquippedItemInfo, error) {
+	it, err := p.EnhanceFirstEquippedItem()
+	if err != nil {
+		return nil, err
+	}
+	stats := it.GetTotalStats()
+	return &npc.EquippedItemInfo{
+		InstanceID:   it.InstanceID,
+		TemplateID:   it.TemplateID,
+		Name:         it.Name,
+		Slot:         int8(it.Slot),
+		EnhanceLevel: it.EnhanceLevel,
+		Score:        it.Score,
+		Stats: npc.CombatStats{
+			MaxHP:   stats.MaxHP,
+			MaxMP:   stats.MaxMP,
+			PhysAtk: stats.PhysAtk,
+			PhysDef: stats.PhysDef,
+			MagAtk:  stats.MagAtk,
+			MagDef:  stats.MagDef,
+			Speed:   stats.Speed,
+		},
+	}, nil
+}
+
+// GetCombatPower 返回角色综合战斗力
+func (p *Player) GetCombatPower() int32 {
+	return p.CalculateCombatPower()
+}
+
+
 
 func (pm *PlayerManager) GetPlayer(accountID int64) (*Player, bool) {
 	pm.mu.RLock()

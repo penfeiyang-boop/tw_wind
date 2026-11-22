@@ -1119,14 +1119,54 @@ func DeriveSkillVisuals(name string, sect int) (int32, int32) {
 }
 
 var (
-	skillMu               sync.RWMutex
-	registeredSkillsByName = make(map[string]*SkillConfigRow)
-	registeredSkillsBySect = make(map[string][]*SkillConfigRow)
-	registeredSkillLogics = make(map[string]*SkillLogic)
-	registeredSkillsList  []*SkillConfigRow
-	lastLoadedCSVPath     string
-	lastLoadedModTime     time.Time
+	skillMu                   sync.RWMutex
+	registeredSkillsByName    = make(map[string]*SkillConfigRow)
+	registeredSkillsBySect    = make(map[string][]*SkillConfigRow)
+	registeredSkillLogics     = make(map[string]*SkillLogic)
+	registeredSkillLogicsByID = make(map[int32]*SkillLogic)
+	registeredSkillsList      []*SkillConfigRow
+	lastLoadedCSVPath         string
+	lastLoadedModTime         time.Time
 )
+
+// RegisterSkillLogic 注册或更新战斗技能逻辑，同步建立名称与客户端编号索引
+func RegisterSkillLogic(logic *SkillLogic) {
+	if logic == nil {
+		return
+	}
+	skillMu.Lock()
+	defer skillMu.Unlock()
+	if logic.Name != "" {
+		registeredSkillLogics[logic.Name] = logic
+	}
+	if logic.ClientID != 0 {
+		registeredSkillLogicsByID[logic.ClientID] = logic
+	}
+}
+
+// RegisterSkillLogicByName 按技能名称注册战斗逻辑，若已有客户端编号则自动继承并同步编号索引
+func RegisterSkillLogicByName(name string, logic *SkillLogic) {
+	if logic == nil || name == "" {
+		return
+	}
+	skillMu.Lock()
+	defer skillMu.Unlock()
+	logic.Name = name
+	if old, exists := registeredSkillLogics[name]; exists && old != nil && old.ClientID != 0 && logic.ClientID == 0 {
+		logic.ClientID = old.ClientID
+	}
+	registeredSkillLogics[name] = logic
+	if logic.ClientID != 0 {
+		registeredSkillLogicsByID[logic.ClientID] = logic
+	}
+}
+
+// GetSkillLogicByID 根据客户端技能编号查询已注册的技能战斗逻辑
+func GetSkillLogicByID(clientID int32) *SkillLogic {
+	skillMu.RLock()
+	defer skillMu.RUnlock()
+	return registeredSkillLogicsByID[clientID]
+}
 
 // RegisterSkillRow 注册一条技能配置记录并同步构建战斗逻辑
 func RegisterSkillRow(row SkillConfigRow) {
@@ -1135,7 +1175,27 @@ func RegisterSkillRow(row SkillConfigRow) {
 
 	rCopy := row
 	registeredSkillsByName[row.Name] = &rCopy
-	registeredSkillLogics[row.Name] = row.ToSkillLogic()
+
+	hasCombatConfig := row.TargetMode != "" ||
+		row.EffectType != "" ||
+		row.BaseAmount > 0 ||
+		row.AttackRate > 0 ||
+		row.BuffRateStr != "" ||
+		row.TargetSkills != "" ||
+		row.BuffText != "" ||
+		row.TargetEffect > 0
+
+	existingLogic := registeredSkillLogics[row.Name]
+	if hasCombatConfig || existingLogic == nil {
+		newLogic := row.ToSkillLogic()
+		if existingLogic != nil && existingLogic.ClientID != 0 && newLogic.ClientID == 0 {
+			newLogic.ClientID = existingLogic.ClientID
+		}
+		registeredSkillLogics[row.Name] = newLogic
+		if newLogic.ClientID != 0 {
+			registeredSkillLogicsByID[newLogic.ClientID] = newLogic
+		}
+	}
 
 	found := false
 	for i, existing := range registeredSkillsList {
@@ -1204,6 +1264,7 @@ func ClearSkills() {
 	registeredSkillsByName = make(map[string]*SkillConfigRow)
 	registeredSkillsBySect = make(map[string][]*SkillConfigRow)
 	registeredSkillLogics = make(map[string]*SkillLogic)
+	registeredSkillLogicsByID = make(map[int32]*SkillLogic)
 	registeredSkillsList = nil
 }
 
@@ -1632,6 +1693,7 @@ func CheckAndReloadIfModified() bool {
 
 // InitSkills 在系统启动时初始化技能配置表
 func InitSkills() error {
+	registerDefaultSectBattleSkillLogics()
 	path := FindSkillsCSVPath()
 	if _, err := os.Stat(path); err == nil {
 		count, err := LoadSkillsFromCSV(path)
@@ -1654,6 +1716,7 @@ func InitSkills() error {
 }
 
 func init() {
+	registerDefaultSectBattleSkillLogics()
 	for _, row := range DefaultSectSkillRows {
 		RegisterSkillRow(row)
 	}

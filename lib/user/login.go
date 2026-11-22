@@ -171,8 +171,9 @@ func (m *AccountManager) RegisterAccount(username, password string, securityPass
 			return nil, err
 		}
 		if secPwd != "" {
-			_ = m.store.SetSecurityPassword(stAcc.AccountID, secPwd)
-			stAcc.SecurityPassword = secPwd
+			if err := m.store.SetSecurityPassword(stAcc.AccountID, secPwd); err != nil {
+				return nil, err
+			}
 		}
 		log.Printf("[Account] 新用户显式注册成功: %s (账号ID: %d)", username, stAcc.AccountID)
 		return &Account{
@@ -261,6 +262,9 @@ func (m *AccountManager) VerifyTicket(ticket int32) (*Account, bool) {
 	if m.store != nil {
 		stAcc, err := m.store.GetAccountByID(session.AccountID)
 		if err == nil && stAcc != nil {
+			if stAcc.Status == 2 {
+				return nil, false
+			}
 			return &Account{
 				AccountID: stAcc.AccountID,
 				Username:  stAcc.Username,
@@ -280,6 +284,9 @@ func (m *AccountManager) VerifyTicket(ticket int32) (*Account, bool) {
 			Status:    0,
 			CreatedAt: time.Now().UnixMilli(),
 		}
+	}
+	if acc.Status == 2 {
+		return nil, false
 	}
 	return acc, true
 }

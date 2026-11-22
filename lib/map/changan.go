@@ -1,5 +1,7 @@
 package tw_map
 
+import "tw_wind/lib/npc"
+
 // 长安城一线地图规格与默认降生出生点常量定义
 const (
 	ChanganMapID  int32 = 2  // 长安城全局地图编号
@@ -54,9 +56,8 @@ const (
 	changanBasket       int16 = 413 // 竹制草编篓
 	changanPebbles      int16 = 46  // 散落鹅卵石
 
-	changanArenaMasterModel int32 = 100512 // 擂主模型资源号
-	pieceMirror             int8  = 1      // 水平镜像翻转掩码
-	changanBridgeNorthY     int16 = 16     // 拱桥北端起始 Y 坐标
+	pieceMirror         int8  = 1  // 水平镜像翻转掩码
+	changanBridgeNorthY int16 = 16 // 拱桥北端起始 Y 坐标
 )
 
 // changanBridgeProfile 拱桥各行桥面像素高度，中间高两端起阶
@@ -178,34 +179,33 @@ func changanScenery() []changanSceneryItem {
 	}
 }
 
-// changanNPCs 配置长安城主干道与重要建筑周围的常驻交互 NPC 列表
+// changanNPCs 从全局 NPC 注册表生成长安城常驻交互 NPC 列表，保持地图层与业务逻辑单一数据源
 func changanNPCs() []MapNPC {
-	return []MapNPC{
-		{ID: 70001, Name: "试炼剑客", ModelID: 430222, X: 12, Y: 46, InteractionType: 2},
-		{ID: 70017, Name: "李靖元神", ModelID: 430121, X: 22, Y: 21, InteractionType: 1},
-		{ID: 70029, Name: "福利使者", ModelID: 430326, X: 32, Y: 20, InteractionType: 1},
-		{ID: 70030, Name: "灵兽守卫", ModelID: 430321, X: 40, Y: 30, InteractionType: 4},
-		{ID: 70031, Name: "新手问答", ModelID: 430327, X: 47, Y: 37, InteractionType: 1},
-		{ID: 70013, Name: "连成大师", ModelID: 430217, X: 54, Y: 42, InteractionType: 4},
-		{ID: 70015, Name: "王夫人", ModelID: 430320, X: 24, Y: 37, InteractionType: 1},
-		{ID: 70032, Name: "装备记录员", ModelID: 430320, X: 35, Y: 52, InteractionType: 3},
-		{ID: 70011, Name: "门派传送", ModelID: 430207, X: 52, Y: 56, InteractionType: 1},
-		{ID: 70012, Name: "贵宾使者", ModelID: 430104, X: 53, Y: 61, InteractionType: 3},
-		{ID: 70033, Name: "云游真人", ModelID: 430207, X: 67, Y: 63, InteractionType: 1},
-		{ID: 70020, Name: "仙晶寄售", ModelID: 430302, X: 26, Y: 3, InteractionType: 3},
-		{ID: 70034, Name: "兑换员", ModelID: 430104, X: 41, Y: 6, InteractionType: 3},
-		{ID: 70022, Name: "飞羽仙子", ModelID: 430308, X: 43, Y: 22, InteractionType: 4},
-		{ID: 70023, Name: "门派转换大使", ModelID: 430203, X: 57, Y: 30, InteractionType: 1},
-		{ID: 70026, Name: "装备(无影碧)", ModelID: 430227, X: 58, Y: 20, InteractionType: 3},
-		{
-			ID: 70021, Name: "擂主盈溪べ风", ModelID: changanArenaMasterModel, X: 30, Y: 10, InteractionType: 4,
-			WeaponClass: 5, Parts: []NPCAppearancePart{{Slot: 13, ImageID: 105030000}, {Slot: 16, ImageID: 105030000}},
-		},
-		{ID: 70024, Name: "升级导师", ModelID: 430225, X: 10, Y: 48, InteractionType: 2},
-		{ID: 70035, Name: "长安居民", ModelID: 430310, X: 42, Y: 62, InteractionType: 1},
-		{ID: 70036, Name: "巡城卫士", ModelID: 430227, X: 52, Y: 74, InteractionType: 1},
-		{ID: 70037, Name: "巡城卫士", ModelID: 430227, X: 56, Y: 75, InteractionType: 1},
+	specs := npc.GetMapSpecs(ChanganMapID)
+	result := make([]MapNPC, 0, len(specs))
+	for _, spec := range specs {
+		var parts []NPCAppearancePart
+		if len(spec.Parts) > 0 {
+			parts = make([]NPCAppearancePart, 0, len(spec.Parts))
+			for _, pt := range spec.Parts {
+				parts = append(parts, NPCAppearancePart{
+					Slot:    pt.Slot,
+					ImageID: pt.ImageID,
+				})
+			}
+		}
+		result = append(result, MapNPC{
+			ID:              spec.ID,
+			Name:            spec.Name,
+			ModelID:         spec.ModelID,
+			X:               spec.X,
+			Y:               spec.Y,
+			InteractionType: spec.InteractionType,
+			WeaponClass:     spec.WeaponClass,
+			Parts:           parts,
+		})
 	}
+	return result
 }
 
 // NewChanganCityMap 构建完整的长安城一线核心大地图（地图编号 2）
