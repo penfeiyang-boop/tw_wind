@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,6 +103,7 @@ type GameSession struct {
 	forgePage       int
 	forgeDetailOpen bool
 	forgeTargetID   int64
+	forgeGemID      int64
 	forgeNPCID      int32
 
 	battle                      *BattleSession
@@ -409,23 +411,42 @@ func (s *GameSession) sendCharacterList() {
 	resp.AddByte(int8(len(summaries)))
 
 	for _, sm := range summaries {
-		hairID := ResolveAvatarID(sm.SpriteID, sm.Gender)
+		listSpriteID := ResolveCharacterListSpriteID(sm.SpriteID)
+		appearance := defaultCharacterListAppearance(sm.SpriteID, sm.Gender)
+		if rec, err := store.GetCharacter(sm.CharID); err == nil && rec != nil {
+			if loaded, loadErr := NewPlayerFromRecord(rec); loadErr == nil && loaded != nil {
+				appearance = resolvePlayerCharacterListAppearance(loaded)
+			}
+		}
 
 		resp.AddInt(sm.CharID)
 		resp.AddInt(int32(sm.Level))
-		resp.AddInt(sm.SpriteID)
+		resp.AddInt(listSpriteID)
 		resp.AddByte(sm.Gender)
 		resp.AddShort(sm.SectID)
 		resp.AddString(sm.Name)
 		resp.AddByte(sm.SlotIndex)
 
-		// 客户端为每个槽位预留 15 个扩展字段，其中第 8 项（extra 7，全局第 15 项）承载发饰与头像编号
-		for extra := 0; extra < 15; extra++ {
-			if extra == 7 {
-				resp.AddInt(hairID)
-			} else {
-				resp.AddInt(0)
-			}
+		// 客户端按固定部位映射顺序 {1,2,3,4,5,7,8,10,13,16,99,17,40,41} 及光环槽逐项装配选角预览外观
+		extraSlots := [15]int32{
+			0,
+			0,
+			appearance.Armor.ArmorID,
+			appearance.Armor.BeltID,
+			appearance.Armor.PantsID,
+			appearance.Armor.CloakID,
+			0,
+			0,
+			appearance.WeaponImageID,
+			appearance.WeaponEffectID,
+			0,
+			appearance.WingMainID,
+			appearance.WingMirrorID,
+			appearance.WingAccentID,
+			0,
+		}
+		for _, val := range extraSlots {
+			resp.AddInt(val)
 		}
 	}
 
@@ -677,25 +698,21 @@ func (s *GameSession) sendMapNPCs() {
 }
 
 // sendPlayerAppearance 下发角色外观图层与手持武器装配（OpCode 1603）
-func (s *GameSession) sendPlayerAppearance() {
+func (s *GameSession) sendPlayerAppearance(extraClearClasses ...int8) {
 	if s.player == nil {
 		return
 	}
 	charID := s.player.CharID
 
-	// 先下发羽翼外显图层（未穿戴时下发恢复地面姿态包），再挂载武器手持图层
+	// 先下发羽翼外显图层（未穿戴时下发恢复地面姿态包），再挂载防具与武器手持图层
 	wingEquipped, wingMainID, wingMirrorID, wingAccentID := resolvePlayerWingAppearance(s.player)
 	_ = s.SendPacket(newPlayerWingAppearancePacket(charID, wingEquipped, wingMainID, wingMirrorID, wingAccentID))
+	_ = s.SendPacket(newPlayerArmorAppearancePacket(charID, resolvePlayerArmorAppearance(s.player), wingEquipped))
 
-	weaponImageID := int32(0)
-	if s.player.Equipment != nil {
-		s.player.Equipment.mu.RLock()
-		if weapon, ok := s.player.Equipment.Slots[int16(EquipSlotWeapon)]; ok && weapon != nil {
-			weaponImageID = StarterWeaponWorldImage(int(s.player.SectCode))
-		}
-		s.player.Equipment.mu.RUnlock()
+	weaponClass, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(s.player)
+	for _, pkt := range buildPlayerWeaponAppearancePackets(charID, s.player.SpriteID, weaponClass, weaponImageID, weaponEffectID, wingEquipped, extraClearClasses...) {
+		_ = s.SendPacket(pkt)
 	}
-	_ = s.SendPacket(newPlayerWeaponAppearancePacket(charID, weaponImageID))
 }
 
 // sendMapInfo 下发当前所在场景编号与冠名（OpCode 1110）
@@ -1137,6 +1154,7 @@ func (s *GameSession) handleAllocatePoints(pkt *protocol.Packet) {
 
 	s.SendSystemNotice("属性加点成功！")
 	s.sendCharacterAttributesPanel()
+	s.SyncVitals()
 }
 
 type levelUpSnapshot struct {
@@ -1223,6 +1241,7 @@ func (s *GameSession) handleManualLevelUp(pkt *protocol.Packet) {
 
 	_ = s.SendPacket(newCharacterLevelUpResultPacket(p.CharID, before, after))
 	s.sendCharacterAttributesPanel()
+	s.SyncVitals()
 	s.SendSystemNotice(fmt.Sprintf("恭喜升级！当前等级: %d 级，获得 5 点自由属性点！", p.Level))
 }
 
@@ -1347,6 +1366,7 @@ func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 		}
 		quantity := int32(qtyVal)
 
+		log.Printf("[GameDispatcher] 玩家 %s 仙晶商店购买: NPC=70026 proto=%d qty=%d", s.player.Name, prototypeID, quantity)
 		if err := npc.DispatchPurchase(s, 70026, prototypeID, quantity); err != nil {
 			log.Printf("[GameDispatcher] 玩家 %s 仙晶购买物品 %d 失败: %v", s.player.Name, prototypeID, err)
 		}
@@ -1524,6 +1544,7 @@ func (s *GameSession) handleShopPacket(pkt *protocol.Packet) {
 	}
 	quantity := int32(qtyVal)
 
+	log.Printf("[GameDispatcher] 玩家 %s 商店购买: NPC=%d proto=%d qty=%d", s.player.Name, npcID, prototypeID, quantity)
 	if err := npc.DispatchPurchase(s, npcID, prototypeID, quantity); err != nil {
 		log.Printf("[GameDispatcher] 玩家 %s 购买 NPC %d 物品 %d 失败: %v", s.player.Name, npcID, prototypeID, err)
 	}
@@ -1559,28 +1580,62 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	if s.player == nil || item == nil {
 		return
 	}
+	isEquip := item.Type == ItemTypeEquip || item.Slot != EquipSlotNone
+	shortDur := item.Durability
+	shortMaxDur := item.MaxDurability
+	protoID := config.ClientPrototypeID(item.TemplateID, item.Quality)
+	socketByte := item.SocketCount
+	itemFlags := int32(0)
+	if !isEquip {
+		cnt := item.Count
+		if cnt <= 0 {
+			cnt = 1
+		}
+		if cnt > math.MaxInt16 {
+			cnt = math.MaxInt16
+		}
+		maxStack := item.MaxStack
+		if maxStack <= 0 {
+			maxStack = 99
+		}
+		if maxStack > math.MaxInt16 {
+			maxStack = math.MaxInt16
+		}
+		shortDur = int16(cnt)
+		shortMaxDur = int16(maxStack)
+		protoID = config.NormalizeGemTemplateID(item.TemplateID)
+		socketByte = 0
+		if maxStack > 1 {
+			itemFlags = 0x80
+		}
+	}
+
 	pkt := protocol.NewPacket(protocol.OpInventorySync)
 	pkt.AddByte(1)                         // SubCmd 1
 	pkt.AddInt(int32(item.InstanceID))     // 物品唯一实例流水号
 	pkt.AddInt(s.player.CharID)            // 所属角色编号
-	pkt.AddShort(item.Durability)          // 当前耐久度
-	pkt.AddShort(item.MaxDurability)       // 耐久度上限
+	pkt.AddShort(shortDur)                 // 装备当前耐久度 / 道具堆叠数量
+	pkt.AddShort(shortMaxDur)              // 装备耐久上限 / 道具堆叠上限
 	pkt.AddByte(slot)                      // 装备栏位（0为背包格，1-17为已穿装备栏位）
 	pkt.AddShort(gridSlot)                 // 容器网格槽位索引（0..79）
 	pkt.AddShort(0)                        // 宝石与特效标记
 	pkt.AddInt(0)                          // 锁定或有效期
 	pkt.AddInt(int32(item.RequiredLevel))  // 穿戴需求等级
-	pkt.AddInt(config.ClientPrototypeID(item.TemplateID, item.Quality))
+	pkt.AddInt(protoID)
 	pkt.AddString(item.Name)               // 物品名称
-	pkt.AddShort(int16(item.RequiredSect)) // 门派限制代码
+	syncSect := int16(item.RequiredSect)
+	if item.RequiredSect == config.SectGroupPhysical || item.RequiredSect == config.SectGroupMagic {
+		syncSect = 0
+	}
+	pkt.AddShort(syncSect) // 门派限制代码
 	pkt.AddShort(0)                        // 打造属性
-	pkt.AddByte(0)                         // 镶嵌孔数
+	pkt.AddByte(socketByte)                // 已开启凹槽孔数
 	boundByte := int8(0)
 	if item.IsBind {
 		boundByte = 1
 	}
 	pkt.AddByte(boundByte)                 // 绑定标记
-	pkt.AddInt(0)                          // 附加战力评分
+	pkt.AddInt(itemFlags)                  // 物品扩展标记（0x80 允许叠堆显示数量角标）
 	pkt.AddByte(0)                         // 预留标记
 	pkt.AddInt(0)                          // 预留扩展字段
 	pkt.AddInt(0)                          // 预留扩展字段
@@ -1605,10 +1660,15 @@ func (s *GameSession) sendPlayerEquips() {
 
 	if s.player.Bag != nil {
 		s.player.Bag.mu.RLock()
+		slots := make([]int16, 0, len(s.player.Bag.Slots))
 		for slotIdx, item := range s.player.Bag.Slots {
 			if item != nil {
-				s.sendItemSyncPacket(item, 0, slotIdx-1)
+				slots = append(slots, slotIdx)
 			}
+		}
+		sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
+		for _, slotIdx := range slots {
+			s.sendItemSyncPacket(s.player.Bag.Slots[slotIdx], 0, slotIdx-1)
 		}
 		s.player.Bag.mu.RUnlock()
 	}
@@ -1671,6 +1731,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 			}
 		}
 		return config.ClientPrototypeID(tpl.TemplateID, qTier), tpl.FormatDetailDescriptionFull(qTier, 0, tpl.MaxDurability, false, nil)
+	}
+	if gemTpl, ok := config.GetGemTemplate(itemID); ok && gemTpl != nil {
+		return gemTpl.TemplateID, config.FormatGemDetailDescription(gemTpl, 0)
 	}
 	return itemID, formatUnknownItem(itemID)
 }
@@ -1760,9 +1823,173 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 		}
 		s.handleExpandBag(bagTabType)
 
+	case 73:
+		// 客户端点击原生背包/装备栏「镶嵌」菜单打开宝石镶嵌界面（SubCmd 73: [Short 73, Int equipInstanceID]）
+		equipIDVal, ok := pkt.GetInteger(1)
+		if !ok {
+			return
+		}
+		s.handleOpenInlayPanel(int64(equipIDVal))
+
+	case 71:
+		// 客户端原生 Form 17 提交镶嵌指定凹槽（SubCmd 71: [Short 71, Int equipInstanceID, Int gemInstanceID, Byte slotIndex]）
+		if len(pkt.Elements) < 4 {
+			return
+		}
+		equipIDVal, ok1 := pkt.GetInteger(1)
+		gemIDVal, ok2 := pkt.GetInteger(2)
+		slotVal, ok3 := pkt.GetInteger(3)
+		if !ok1 || !ok2 || !ok3 {
+			return
+		}
+		s.handleNativeInlayGem(int64(equipIDVal), int64(gemIDVal), int8(slotVal))
+
+	case 155:
+		// 客户端原生 Form 17 提交摘取指定凹槽宝石（SubCmd 155: [Short 155, Int equipInstanceID, Short slotIndex]）
+		if len(pkt.Elements) < 3 {
+			return
+		}
+		equipIDVal, ok1 := pkt.GetInteger(1)
+		slotVal, ok2 := pkt.GetInteger(2)
+		if !ok1 || !ok2 {
+			return
+		}
+		s.handleNativeExtractGem(int64(equipIDVal), int8(slotVal))
+
+	case 74:
+		// 客户端通知关闭原生 Form 17 宝石镶嵌界面（SubCmd 74）
+
 	default:
 		log.Printf("[GameDispatcher] 收到背包操作码 1009 未知子指令: %d (元素数: %d, 详情: %+v)", subCmd, len(pkt.Elements), pkt)
 	}
+}
+
+// handleOpenInlayPanel 响应客户端背包或装备栏「镶嵌」指令（1009 SubCmd 73），校验凹槽后下发 Form 17 界面数据
+func (s *GameSession) handleOpenInlayPanel(equipInstanceID int64) {
+	if s.player == nil {
+		return
+	}
+	equip, _, _, ok := s.player.FindEquipmentByInstanceID(equipInstanceID)
+	if !ok || equip == nil {
+		s.SendSystemNotice("该物品无法进行宝石镶嵌")
+		return
+	}
+	equip.SyncMetaFromTemplate()
+	normalizeItemLegacyGems(equip)
+	if equip.SocketCount <= 0 {
+		s.SendSystemNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安天工铸造师处开启凹槽", equip.Name))
+		return
+	}
+	s.sendInlayPanelData(equip)
+}
+
+// sendInlayPanelData 下发 OpInventoryAction (1009 SubCmd 73) 与 OpUITextInjector (2500) 填充原生 Form 17 宝石镶嵌面板
+func (s *GameSession) sendInlayPanelData(equip *Item) {
+	if s.player == nil || equip == nil {
+		return
+	}
+	equip.SyncMetaFromTemplate()
+	normalizeItemLegacyGems(equip)
+
+	openPkt := protocol.NewPacket(protocol.OpInventoryAction)
+	openPkt.AddShort(73)
+	openPkt.AddInt(int32(equip.InstanceID))
+	_ = s.SendPacket(openPkt)
+
+	qTier := equip.Quality
+	if qTier < config.QualityCommon {
+		qTier = config.QualityCommon
+	}
+	clientProto := config.ClientPrototypeID(equip.TemplateID, qTier)
+	entries := equip.BuildSocketEntries()
+
+	iconPkt := protocol.NewPacket(protocol.OpUITextInjector)
+	iconPkt.AddByte(0)
+	iconPkt.AddInt(17001)
+	iconPkt.AddShort(1)
+	iconPkt.AddString(fmt.Sprintf("#%d@0", uint32(clientProto)))
+	_ = s.SendPacket(iconPkt)
+
+	titlePkt := protocol.NewPacket(protocol.OpUITextInjector)
+	titlePkt.AddByte(0)
+	titlePkt.AddInt(17002)
+	titlePkt.AddShort(1)
+	titlePkt.AddString(fmt.Sprintf("*%d%s（凹槽 %d/%d）", forgeTitleColorDigit(qTier), equip.Name, len(entries), equip.SocketCount))
+	_ = s.SendPacket(titlePkt)
+
+	slotMap := make(map[int8]config.SocketEntry, len(entries))
+	for _, entry := range entries {
+		slotMap[entry.SlotIndex] = entry
+	}
+	socketCount := equip.SocketCount
+	if socketCount > config.MaxEquipmentSockets {
+		socketCount = config.MaxEquipmentSockets
+	}
+	cells := make([]string, 0, int(socketCount)*2)
+	for slotIdx := int8(1); slotIdx <= socketCount; slotIdx++ {
+		if entry, ok := slotMap[slotIdx]; ok && entry.GemID != 0 {
+			gemProto := uint32(config.NormalizeGemTemplateID(entry.GemID))
+			cells = append(cells, fmt.Sprintf("#%d@0@%d", gemProto, gemProto))
+			cells = append(cells, fmt.Sprintf("3凹槽%d：%s %s+%d", slotIdx, entry.GemName, entry.StatName, entry.Value))
+		} else {
+			cells = append(cells, "$5610000")
+			cells = append(cells, fmt.Sprintf("0凹槽%d：未镶嵌", slotIdx))
+		}
+	}
+
+	tablePkt := protocol.NewPacket(protocol.OpUITextInjector)
+	tablePkt.AddByte(0)
+	tablePkt.AddInt(17003)
+	tablePkt.AddShort(1)
+	tablePkt.AddString(strings.Join(cells, "_@"))
+	_ = s.SendPacket(tablePkt)
+}
+
+// handleNativeInlayGem 处理客户端原生 Form 17 提交的指定凹槽镶嵌请求（OpInventoryAction 1009 SubCmd 71）
+func (s *GameSession) handleNativeInlayGem(equipID, gemID int64, slotIdx int8) {
+	if s.player == nil {
+		return
+	}
+	equip, _, usedSlot, gemTpl, gemRemoved, removedGemID, err := s.player.InlayGemToSlot(equipID, gemID, slotIdx)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		if cur, _, _, ok := s.player.FindEquipmentByInstanceID(equipID); ok && cur != nil && cur.SocketCount > 0 {
+			s.sendInlayPanelData(cur)
+		}
+		return
+	}
+
+	if gemRemoved {
+		if s.forgeGemID == removedGemID || int32(s.forgeGemID) == int32(removedGemID) {
+			s.forgeGemID = 0
+		}
+		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+		ackPkt.AddShort(3)
+		ackPkt.AddInt(int32(removedGemID))
+		_ = s.SendPacket(ackPkt)
+	}
+
+	s.SyncWealth()
+	_ = s.SavePlayer()
+	s.sendInlayPanelData(equip)
+	s.SendSystemNotice(fmt.Sprintf("镶嵌成功：【%s】凹槽 %d 已镶嵌【%s】（%s +%d）", equip.Name, usedSlot, gemTpl.Name, gemTpl.StatName, gemTpl.Value))
+}
+
+// handleNativeExtractGem 处理客户端原生 Form 17 提交的摘取灵石请求（OpInventoryAction 1009 SubCmd 155）
+func (s *GameSession) handleNativeExtractGem(equipID int64, slotIdx int8) {
+	if s.player == nil {
+		return
+	}
+	equip, _, gemTpl, err := s.player.ExtractGemFromSlot(equipID, slotIdx)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		return
+	}
+
+	s.SyncWealth()
+	_ = s.SavePlayer()
+	s.sendInlayPanelData(equip)
+	s.SendSystemNotice(fmt.Sprintf("摘取成功：已将【%s】凹槽 %d 的【%s】取回随身背包", equip.Name, slotIdx, gemTpl.Name))
 }
 
 // handleEquipItem 执行从随身背包穿戴装备业务逻辑
@@ -1784,12 +2011,19 @@ func (s *GameSession) handleEquipItem(instanceID int64) {
 		s.sendItemSyncPacket(oldItem, 0, gridSlot)
 	}
 
-	if equippedItem.Slot == EquipSlotWeapon || equippedItem.Slot == EquipSlotWing {
-		s.sendPlayerAppearance()
-		s.broadcastPlayerAppearance()
+	if isVisualEquipSlot(equippedItem.Slot) {
+		var extraClear []int8
+		if oldItem != nil && oldItem.Slot == EquipSlotWeapon {
+			if oldClass, _, _ := resolveWeaponVisualByItem(oldItem, s.player.SectCode); oldClass > 0 {
+				extraClear = append(extraClear, oldClass)
+			}
+		}
+		s.sendPlayerAppearance(extraClear...)
+		s.broadcastPlayerAppearance(extraClear...)
 	}
 
 	s.SyncWealth()
+	s.SyncVitals()
 	_ = s.SavePlayer()
 
 	power := s.player.CalculateCombatPower()
@@ -1818,12 +2052,19 @@ func (s *GameSession) handleUnequipItem(slot int8, instanceID int64) {
 	ackPkt.AddInt(int32(unequippedItem.InstanceID))
 	_ = s.SendPacket(ackPkt)
 
-	if unequippedItem.Slot == EquipSlotWeapon || unequippedItem.Slot == EquipSlotWing {
-		s.sendPlayerAppearance()
-		s.broadcastPlayerAppearance()
+	if isVisualEquipSlot(unequippedItem.Slot) {
+		var extraClear []int8
+		if unequippedItem.Slot == EquipSlotWeapon {
+			if oldClass, _, _ := resolveWeaponVisualByItem(unequippedItem, s.player.SectCode); oldClass > 0 {
+				extraClear = append(extraClear, oldClass)
+			}
+		}
+		s.sendPlayerAppearance(extraClear...)
+		s.broadcastPlayerAppearance(extraClear...)
 	}
 
 	s.SyncWealth()
+	s.SyncVitals()
 	_ = s.SavePlayer()
 
 	s.SendSystemNotice(fmt.Sprintf("已卸下【%s】放回随身背包", unequippedItem.Name))
@@ -1839,6 +2080,9 @@ func (s *GameSession) handleDropBagItem(instanceID int64) {
 
 	if s.forgeTargetID == droppedItem.InstanceID || int32(s.forgeTargetID) == int32(droppedItem.InstanceID) {
 		s.forgeTargetID = 0
+	}
+	if s.forgeGemID == droppedItem.InstanceID || int32(s.forgeGemID) == int32(droppedItem.InstanceID) {
+		s.forgeGemID = 0
 	}
 
 	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
@@ -1907,6 +2151,31 @@ func (s *GameSession) handleOrganizeBag() {
 }
 
 func formatItemFallback(item *Item) string {
+	if item == nil {
+		return ""
+	}
+	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && gemTpl != nil {
+			return config.FormatGemDetailDescription(gemTpl, item.Count)
+		}
+		cnt := item.Count
+		if cnt <= 0 {
+			cnt = 1
+		}
+		descText := "随身携带的修行物资"
+		if item.Ext != nil {
+			if raw, ok := item.Ext["description"].(string); ok && strings.TrimSpace(raw) != "" {
+				descText = raw
+			}
+		}
+		return strings.Join([]string{
+			item.Name,
+			"*9位置：*0随身",
+			fmt.Sprintf("*9数量：*0%d", cnt),
+			"*9描述：*0" + descText,
+		}, "_")
+	}
+
 	colorTag := config.QualityColorTag(item.Quality)
 	qualityName := config.QualityTierName(item.Quality)
 	lines := []string{
@@ -1948,6 +2217,7 @@ func formatItemFallback(item *Item) string {
 			}
 		}
 	}
+	lines = config.AppendSocketDetailLines(lines, item.SocketCount, item.BuildSocketEntries())
 	lines = append(lines, "*9描述：*0蕴含玄奇道韵的修真异宝")
 	return strings.Join(lines, "_")
 }
@@ -2030,7 +2300,7 @@ func (s *GameSession) SyncWealth() {
 	_ = s.SavePlayer()
 }
 
-// SyncVitals 向客户端实时同步当前气血、法力与上限属性（OpCode 1017）
+// SyncVitals 向客户端实时同步当前气血、法力、上限及怒气属性（OpCode 1017）
 func (s *GameSession) SyncVitals() {
 	if s.player == nil {
 		return
@@ -2039,7 +2309,7 @@ func (s *GameSession) SyncVitals() {
 	pkt := protocol.NewPacket(protocol.OpPlayerWealth)
 	pkt.AddByte(0)
 	pkt.AddInt(p.CharID)
-	pkt.AddInt(4)
+	pkt.AddInt(5)
 	pkt.AddInt(10)
 	pkt.AddInt(p.HP)
 	pkt.AddInt(11)
@@ -2048,6 +2318,8 @@ func (s *GameSession) SyncVitals() {
 	pkt.AddInt(p.MP)
 	pkt.AddInt(13)
 	pkt.AddInt(p.TotalStats.MaxMP)
+	pkt.AddInt(14)
+	pkt.AddInt(int32(p.SP))
 	_ = s.SendPacket(pkt)
 	s.broadcastTeamVitals(p.CharID, pkt)
 }
@@ -2060,11 +2332,9 @@ func (s *GameSession) SyncExperience() {
 	pkt := protocol.NewPacket(protocol.OpPlayerWealth)
 	pkt.AddByte(0)
 	pkt.AddInt(s.player.CharID)
-	pkt.AddInt(3)
+	pkt.AddInt(2)
 	pkt.AddInt(45)
 	pkt.AddInt(clampInt64ToInt32(s.player.Exp))
-	pkt.AddInt(14)
-	pkt.AddInt(clampInt64ToInt32(s.player.NextLevelExp))
 	pkt.AddInt(5)
 	pkt.AddInt(int32(s.player.Level))
 	_ = s.SendPacket(pkt)

@@ -34,20 +34,7 @@ const (
 
 	SkillDetailIcon       int32 = 187030
 	SkillDetailName       int32 = 187031
-	SkillDetailLevel      int32 = 187032
-	SkillDetailEffectHead int32 = 187033
-	SkillDetailEffect0    int32 = 187034
-	SkillDetailEffect1    int32 = 187035
-	SkillDetailEffect2    int32 = 187036
-	SkillDetailSection    int32 = 187037
-	SkillDetailReqLevel   int32 = 187038
-	SkillDetailReqSect    int32 = 187039
-	SkillDetailReqSilver  int32 = 187040
-	SkillDetailReqCult    int32 = 187041
-	SkillDetailNextHead   int32 = 187042
-	SkillDetailNext0      int32 = 187043
-	SkillDetailNext1      int32 = 187044
-	SkillDetailNext2      int32 = 187045
+	SkillDetailBody       int32 = 187032
 	SkillDetailUpgrade    int32 = 187046
 	SkillDetailUpgradeMax int32 = 187047
 	SkillDetailToggle     int32 = 187048
@@ -59,10 +46,8 @@ const (
 	SkillThemedCmd         int16 = -26858
 	SkillWidgetCount       byte  = 12
 	SkillRowWidgetCount    byte  = 4
-	SkillDetailWidgetCount byte  = 18
+	SkillDetailWidgetCount byte  = 7
 	SkillTableRowToken           = 20
-	SkillDetailLineWidth         = 14
-	SkillDetailLineCount         = 3
 	SkillRowStartY         int16 = 122
 	SkillRowHeight         int16 = 24
 	SkillSoftKeyY          int16 = 300
@@ -70,14 +55,16 @@ const (
 	SkillTableX            int16 = 8
 	SkillTableW            int16 = 224
 
-	uiWidgetLabel byte = 2
-	uiWidgetPanel byte = 4
-	uiWidgetTable byte = 12
-	uiFlagVisible byte = 8
-	uiFlagButton  byte = 12
-	uiNoNeighbor  int8 = -1
+	uiWidgetLabel    byte = 2
+	uiWidgetPanel    byte = 4
+	uiWidgetRichText byte = 11
+	uiWidgetTable    byte = 12
+	uiFlagVisible    byte = 8
+	uiFlagButton     byte = 12
+	uiNoNeighbor     int8 = -1
 
 	skillPlainTextFlag   = 8
+	skillCenterAlignFlag = 0x4000000
 	skillTableSelectFlag = 256 | 1
 
 	SkillStatusDash = "—"
@@ -102,19 +89,19 @@ func (row SkillDisplayRow) ShownName() string {
 	return row.Name
 }
 
-// SkillDetailView 技能详情弹窗的完整排版数据
+// SkillDetailView 技能信息弹窗的完整排版数据
 type SkillDetailView struct {
-	Name       string
-	IconID     int32
-	Level      int16
-	Effect     string
-	ReqLevel   string
-	ReqSect    string
-	ReqSilver  string
-	ReqCult    string
-	NextEffect string
-	CanToggle  bool
-	IsToggled  bool
+	Name        string
+	IconID      int32
+	Level       int16
+	MaxLevel    int16
+	ReqLevel    string
+	ReqSect     string
+	ReqSilver   string
+	ReqCult     string
+	Description string
+	CanToggle   bool
+	IsToggled   bool
 }
 
 // ZipStoredBytes 将二进制数据以 STORE（无压缩）方式打包为 ZIP 封包
@@ -242,70 +229,99 @@ func BuildSkillListUI(rows []SkillDisplayRow, page, tab, pageCount int) []byte {
 	return buf.Bytes()
 }
 
-// BuildSkillDetailUI 构建技能详细资料 Form 187 弹窗的二进制布局文件
+// BuildSkillDetailBodyText 按客户端原版【技能信息】排版组装富文本条件与技能描述
+func BuildSkillDetailBodyText(view SkillDetailView) string {
+	lines := []string{
+		"*9升级所需条件",
+		" ",
+	}
+	if view.MaxLevel > 0 && view.Level >= view.MaxLevel {
+		lines = append(lines,
+			fmt.Sprintf("*0当前等级：%d/%d（已满级）", view.Level, view.MaxLevel),
+			"*0所需门派："+view.ReqSect,
+		)
+	} else {
+		lines = append(lines,
+			"*0所需等级："+view.ReqLevel,
+			"*0所需门派："+view.ReqSect,
+			"*0消耗银两："+view.ReqSilver,
+			"*0消耗修为："+view.ReqCult,
+		)
+	}
+	lines = append(lines, "*0技能描述："+view.Description)
+	if view.CanToggle {
+		if view.IsToggled {
+			lines = append(lines, "*9开关状态：*3已开启")
+		} else {
+			lines = append(lines, "*9开关状态：*0已关闭")
+		}
+	}
+	return strings.Join(lines, "_")
+}
+
+func estimateRichTextLines(text string, runesPerLine int) int {
+	if runesPerLine <= 0 {
+		runesPerLine = 12
+	}
+	total := 0
+	for _, rawLine := range strings.Split(text, "_") {
+		runes := []rune(rawLine)
+		visible := 0
+		for i := 0; i < len(runes); i++ {
+			if runes[i] == '*' && i+1 < len(runes) && runes[i+1] >= '0' && runes[i+1] <= '9' {
+				i++
+				continue
+			}
+			visible++
+		}
+		if visible <= 1 {
+			total++
+			continue
+		}
+		total += (visible + runesPerLine - 1) / runesPerLine
+	}
+	return total
+}
+
+// BuildSkillDetailUI 构建技能信息 Form 187 弹窗的二进制布局文件
 func BuildSkillDetailUI(view SkillDetailView) []byte {
 	buf := new(bytes.Buffer)
 	widgetCount := SkillDetailWidgetCount
-	focus := skillRel(SkillDetailUpgrade)
+	downNeighbor := uiNoNeighbor
 	if view.CanToggle {
 		widgetCount++
-		focus = skillRel(SkillDetailToggle)
+		downNeighbor = skillRel(SkillDetailToggle)
 	}
+	focus := skillRel(SkillDetailUpgrade)
+
+	bodyText := BuildSkillDetailBodyText(view)
+	lines := estimateRichTextLines(bodyText, 12)
+	btnY := int16(46 + lines*16 + 6)
+	if btnY < 184 {
+		btnY = 184
+	}
+	if btnY > 238 {
+		btnY = 238
+	}
+	bodyH := btnY - 46
 
 	writeUIFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, focus, 12, 13, SkillThemedCmd, widgetCount)
-	writeUIIcon(buf, SkillDetailIcon, 16, 26, view.IconID)
-	writeUILabel(buf, SkillDetailName, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 36, 26, 180, 18, uiFlagVisible, view.Name)
-	writeUILabel(buf, SkillDetailLevel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 46, 208, 16, uiFlagVisible, fmt.Sprintf("当前等级：%d", view.Level))
-	writeUILabel(buf, SkillDetailEffectHead, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 64, 208, 16, uiFlagVisible, "当前效果：")
-
-	effect := wrapSkillDetailText(view.Effect, SkillDetailLineWidth, SkillDetailLineCount)
-	writeUILabel(buf, SkillDetailEffect0, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 80, 208, 14, uiFlagVisible, effect[0])
-	writeUILabel(buf, SkillDetailEffect1, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 94, 208, 14, uiFlagVisible, effect[1])
-	writeUILabel(buf, SkillDetailEffect2, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 108, 208, 14, uiFlagVisible, effect[2])
-
-	writeUILabel(buf, SkillDetailSection, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 126, 208, 16, uiFlagVisible, "升级条件")
-	writeUILabel(buf, SkillDetailReqLevel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 144, 208, 16, uiFlagVisible, "角色等级："+view.ReqLevel)
-	writeUILabel(buf, SkillDetailReqSect, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 160, 208, 16, uiFlagVisible, "所属门派："+view.ReqSect)
-	writeUILabel(buf, SkillDetailReqSilver, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 176, 208, 16, uiFlagVisible, "银两消耗："+view.ReqSilver)
-	writeUILabel(buf, SkillDetailReqCult, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 192, 208, 16, uiFlagVisible, "修为消耗："+view.ReqCult)
-
-	writeUILabel(buf, SkillDetailNextHead, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 206, 208, 16, uiFlagVisible, "下级效果：")
-	next := wrapSkillDetailText(view.NextEffect, SkillDetailLineWidth, SkillDetailLineCount)
-	writeUILabel(buf, SkillDetailNext0, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 220, 208, 14, uiFlagVisible, next[0])
-	writeUILabel(buf, SkillDetailNext1, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 234, 208, 14, uiFlagVisible, next[1])
-	writeUILabel(buf, SkillDetailNext2, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 248, 208, 14, uiFlagVisible, next[2])
-
+	writeUIIcon(buf, SkillDetailIcon, 24, 26, view.IconID)
+	writeUILabel(buf, SkillDetailName, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 44, 26, 172, 18, uiFlagVisible, view.Name)
+	writeUIRichText(buf, SkillDetailBody, 24, 46, 192, bodyH, uiFlagVisible, bodyText)
+	writeUILabel(buf, SkillDetailUpgrade, uiNoNeighbor, downNeighbor, uiNoNeighbor, skillRel(SkillDetailUpgradeMax), 24, btnY, 86, 22, uiFlagButton, "学习技能")
+	writeUILabel(buf, SkillDetailUpgradeMax, uiNoNeighbor, downNeighbor, skillRel(SkillDetailUpgrade), uiNoNeighbor, 126, btnY, 86, 22, uiFlagButton, "最大升级")
 	if view.CanToggle {
 		toggleText := "设为开启"
 		if view.IsToggled {
 			toggleText = "设为关闭"
 		}
-		writeUILabel(buf, SkillDetailToggle, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, skillRel(SkillDetailUpgrade), 10, 264, 68, 22, uiFlagButton, toggleText)
-		writeUILabel(buf, SkillDetailUpgrade, uiNoNeighbor, uiNoNeighbor, skillRel(SkillDetailToggle), skillRel(SkillDetailUpgradeMax), 86, 264, 68, 22, uiFlagButton, "升一级")
-		writeUILabel(buf, SkillDetailUpgradeMax, uiNoNeighbor, uiNoNeighbor, skillRel(SkillDetailUpgrade), uiNoNeighbor, 162, 264, 68, 22, uiFlagButton, "升满级")
-	} else {
-		writeUILabel(buf, SkillDetailUpgrade, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, skillRel(SkillDetailUpgradeMax), 28, 264, 80, 22, uiFlagButton, "升一级")
-		writeUILabel(buf, SkillDetailUpgradeMax, uiNoNeighbor, uiNoNeighbor, skillRel(SkillDetailUpgrade), uiNoNeighbor, 132, 264, 80, 22, uiFlagButton, "升满级")
+		writeUILabel(buf, SkillDetailToggle, skillRel(SkillDetailUpgrade), uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 76, btnY+28, 88, 22, uiFlagButton, toggleText)
 	}
+	writeUILabel(buf, SkillSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
+	writeUILabel(buf, SkillSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
 
 	return buf.Bytes()
-}
-
-func wrapSkillDetailText(text string, maxRunes, maxLines int) []string {
-	lines := make([]string, maxLines)
-	if maxLines <= 0 {
-		return lines
-	}
-	runes := []rune(text)
-	for i := 0; i < maxLines && len(runes) > 0; i++ {
-		n := maxRunes
-		if n <= 0 || n > len(runes) {
-			n = len(runes)
-		}
-		lines[i] = string(runes[:n])
-		runes = runes[n:]
-	}
-	return lines
 }
 
 func padRunes(s string, n int, pad string) string {
@@ -357,9 +373,46 @@ func SkillListChromeText(page, pages int) string {
 	return SkillChromeText("技能列表", "操作", "返回", page, pages)
 }
 
-// SkillDetailChromeText 技能详情的标准 Chrome 格式化文本
+// SkillDetailChromeText 技能信息的标准 Chrome 格式化文本
 func SkillDetailChromeText() string {
-	return SkillChromeText("技能详情", "", "返回", 0, 0)
+	return SkillChromeText("技能信息", "", "返回", 0, 0)
+}
+
+// SkillDetailStylePacket 下发技能信息页图标去框与名称左对齐的 OpCode 1608 SubCmd 2 样式包
+func SkillDetailStylePacket() *protocol.Packet {
+	pkt := protocol.NewPacket(protocol.OpUIForm)
+	pkt.AddShort(2)
+	pkt.AddInt(SkillListFormID)
+	pkt.AddByte(0)
+	pkt.AddByte(0)
+	pkt.AddByte(0)
+	pkt.AddByte(3)
+	pkt.AddInt(SkillDetailIcon)
+	pkt.AddInt(skillPlainTextFlag)
+	pkt.AddInt(1)
+	pkt.AddInt(SkillDetailName)
+	pkt.AddInt(skillPlainTextFlag)
+	pkt.AddInt(1)
+	pkt.AddInt(SkillDetailName)
+	pkt.AddInt(skillCenterAlignFlag)
+	pkt.AddInt(0)
+	pkt.AddByte(0)
+	pkt.AddByte(0)
+	return pkt
+}
+
+// SkillDetailNamePacket 下发技能名称的浅灰或纯白配色文本（OpCode 2500）
+func SkillDetailNamePacket(name string, learned bool) *protocol.Packet {
+	colorPrefix := "a"
+	if learned {
+		colorPrefix = "0"
+	}
+	pkt := protocol.NewPacket(protocol.OpUITextInjector)
+	pkt.AddByte(0)
+	pkt.AddInt(SkillDetailName)
+	pkt.AddShort(1)
+	pkt.AddString(colorPrefix + name)
+	return pkt
 }
 
 // SkillChromePacket 构建 OpCode 2500 UI 文本注入包
@@ -468,6 +521,13 @@ func writeUILabel(buf *bytes.Buffer, id int32, up, down, left, right int8, x, y,
 	_ = buf.WriteByte(0)
 	_ = buf.WriteByte(0)
 	_ = buf.WriteByte(0)
+}
+
+func writeUIRichText(buf *bytes.Buffer, id int32, x, y, w, h int16, flags byte, text string) {
+	writeI32(buf, id)
+	_ = buf.WriteByte(uiWidgetRichText)
+	writeUIGeometry(buf, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, x, y, w, h, 0, -1, -1, flags)
+	writeJavaUTF(buf, text)
 }
 
 func writeUITable(buf *bytes.Buffer, id int32, up, down, left, right int8, x, y, w, h int16, cols []int16, rows []int8, flags byte) {

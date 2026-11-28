@@ -18,6 +18,7 @@ const (
 
 	ForgeBagGridTable   int32 = 188005
 	ForgeUpperSlotTable int32 = 188006
+	ForgeGemSlotTable   int32 = 188007
 	ForgeSoftLeft       int32 = 188012
 	ForgeSoftRight      int32 = 188013
 
@@ -29,12 +30,15 @@ const (
 	ForgeBtnAppraise int32 = 188048
 	ForgeBtnInspect  int32 = 188049
 	ForgeBtnUnload   int32 = 188050
+	ForgeBtnSocket   int32 = 188051
+	ForgeBtnInlay    int32 = 188052
 
 	forgeBagGridCols        = 9
 	forgeBagGridRows        = 4
 	forgeBagCellsPerPage    = forgeBagGridCols * forgeBagGridRows
-	forgeUpperPopupMenuSpec = "升级@1_提升品质@2_鉴定@3_查看@4_取下@5"
+	forgeUpperPopupMenuSpec = "升级@1_提升品质@2_鉴定@3_开凹槽@4_查看@5_取下@6"
 	forgeBagPopupMenuSpec   = "放入@1_查看@2"
+	forgeGemPopupMenuSpec   = "镶嵌@1_查看@2_取下@3"
 )
 
 func forgeRel(id int32) int8 {
@@ -45,7 +49,7 @@ func isForgeFormResource(resourceID int32) bool {
 	return resourceID == ForgeFormID || (resourceID >= ForgeFormBase && resourceID < ForgeFormBase+1000)
 }
 
-// OpenForgeWorkshop 打开装备锻造界面（Form 188），复用原生背包网格风格展示当前随身背包
+// OpenForgeWorkshop 打开装备锻造界面（Form 188），支持升阶、提品、鉴定、开启凹槽与镶嵌灵石
 func (s *GameSession) OpenForgeWorkshop(npcDef *npc.Definition) bool {
 	if s == nil || s.player == nil {
 		return false
@@ -58,6 +62,7 @@ func (s *GameSession) OpenForgeWorkshop(npcDef *npc.Definition) bool {
 	s.forgeTab = 0
 	s.forgePage = 0
 	s.forgeTargetID = 0
+	s.forgeGemID = 0
 	if npcDef != nil && npcDef.ID > 0 {
 		s.forgeNPCID = npcDef.ID
 	} else {
@@ -81,9 +86,10 @@ func (s *GameSession) OpenForgeWorkshop(npcDef *npc.Definition) bool {
 	openPkt := protocol.NewPacket(protocol.OpUIForm)
 	openPkt.AddShort(1)
 	openPkt.AddInt(ForgeFormID)
-	openPkt.AddByte(2)
+	openPkt.AddByte(3)
 	openPkt.AddString(forgeUpperPopupMenuSpec)
 	openPkt.AddString(forgeBagPopupMenuSpec)
+	openPkt.AddString(forgeGemPopupMenuSpec)
 	_ = s.SendPacket(openPkt)
 
 	_ = s.SendPacket(forgePlainFlagsPacket())
@@ -91,24 +97,31 @@ func (s *GameSession) OpenForgeWorkshop(npcDef *npc.Definition) bool {
 	return true
 }
 
-// BuildForgeWorkshopUI 构建 Form 188 锻造界面布局，提供升级、提升品质、鉴定、查看属性与取下装备交互
+// BuildForgeWorkshopUI 构建 Form 188 锻造界面布局，提供升级、提升品质、鉴定、开启凹槽与镶嵌宝石交互
 func BuildForgeWorkshopUI() []byte {
 	body := new(bytes.Buffer)
 	var widgetCount byte
 
-	writeUITable(body, ForgeUpperSlotTable, forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnEnhance), forgeRel(ForgeBtnEnhance), forgeRel(ForgeBtnAppraise), 110, 48, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
+	writeUITable(body, ForgeUpperSlotTable, forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnEnhance), forgeRel(ForgeGemSlotTable), forgeRel(ForgeGemSlotTable), 68, 34, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
+	widgetCount++
+	writeUITable(body, ForgeGemSlotTable, forgeRel(ForgeBtnUnload), forgeRel(ForgeBtnAppraise), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeUpperSlotTable), 152, 34, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
 	widgetCount++
 
-	writeUILabel(body, ForgeBtnEnhance, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnAppraise), forgeRel(ForgeBtnQuality), 12, 82, 68, 24, uiFlagButton, "升级")
+	writeUILabel(body, ForgeBtnEnhance, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnSocket), forgeRel(ForgeBtnAppraise), forgeRel(ForgeBtnQuality), 12, 60, 68, 22, uiFlagButton, "升级")
 	widgetCount++
-	writeUILabel(body, ForgeBtnQuality, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnEnhance), forgeRel(ForgeBtnAppraise), 86, 82, 68, 24, uiFlagButton, "提升品质")
+	writeUILabel(body, ForgeBtnQuality, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnSocket), forgeRel(ForgeBtnEnhance), forgeRel(ForgeBtnAppraise), 86, 60, 68, 22, uiFlagButton, "提升品质")
 	widgetCount++
-	writeUILabel(body, ForgeBtnAppraise, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnQuality), forgeRel(ForgeBtnEnhance), 160, 82, 68, 24, uiFlagButton, "鉴定")
+	writeUILabel(body, ForgeBtnAppraise, forgeRel(ForgeGemSlotTable), forgeRel(ForgeBtnInlay), forgeRel(ForgeBtnQuality), forgeRel(ForgeBtnEnhance), 160, 60, 68, 22, uiFlagButton, "鉴定")
 	widgetCount++
 
-	writeUILabel(body, ForgeSilverLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 20, 122, 200, 18, uiFlagVisible, "银两：0")
+	writeUILabel(body, ForgeBtnSocket, forgeRel(ForgeBtnEnhance), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnInlay), forgeRel(ForgeBtnInlay), 12, 86, 104, 22, uiFlagButton, "开启凹槽")
 	widgetCount++
-	writeUILabel(body, ForgeTitleLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 20, 144, 200, 18, uiFlagVisible, "名称：")
+	writeUILabel(body, ForgeBtnInlay, forgeRel(ForgeBtnAppraise), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnSocket), forgeRel(ForgeBtnSocket), 124, 86, 104, 22, uiFlagButton, "镶嵌宝石")
+	widgetCount++
+
+	writeUILabel(body, ForgeSilverLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 20, 114, 200, 16, uiFlagVisible, "银两：0")
+	widgetCount++
+	writeUILabel(body, ForgeTitleLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 20, 134, 200, 16, uiFlagVisible, "名称：")
 	widgetCount++
 
 	cols := make([]int16, forgeBagGridCols)
@@ -119,12 +132,12 @@ func BuildForgeWorkshopUI() []byte {
 	for i := range rows {
 		rows[i] = 18
 	}
-	writeUITable(body, ForgeBagGridTable, forgeRel(ForgeBtnQuality), forgeRel(ForgeBtnInspect), uiNoNeighbor, uiNoNeighbor, 39, 174, 162, 72, cols, rows, uiFlagButton)
+	writeUITable(body, ForgeBagGridTable, forgeRel(ForgeBtnSocket), forgeRel(ForgeBtnInspect), uiNoNeighbor, uiNoNeighbor, 39, 156, 162, 72, cols, rows, uiFlagButton)
 	widgetCount++
 
-	writeUILabel(body, ForgeBtnInspect, forgeRel(ForgeBagGridTable), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnUnload), forgeRel(ForgeBtnUnload), 17, 254, 84, 24, uiFlagButton, "查看属性")
+	writeUILabel(body, ForgeBtnInspect, forgeRel(ForgeBagGridTable), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnUnload), forgeRel(ForgeBtnUnload), 17, 236, 84, 24, uiFlagButton, "查看属性")
 	widgetCount++
-	writeUILabel(body, ForgeBtnUnload, forgeRel(ForgeBagGridTable), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnInspect), 140, 254, 84, 24, uiFlagButton, "取下装备")
+	writeUILabel(body, ForgeBtnUnload, forgeRel(ForgeBagGridTable), forgeRel(ForgeGemSlotTable), forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnInspect), 140, 236, 84, 24, uiFlagButton, "取下装备")
 	widgetCount++
 
 	writeUILabel(body, ForgeSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
@@ -236,6 +249,15 @@ func (s *GameSession) refreshForgeStateInPlace() {
 		}
 	}
 
+	var selectedGem *Item
+	if s.forgeGemID > 0 {
+		if it, _, ok := s.player.FindBagItem(s.forgeGemID); ok && it != nil && config.IsGemTemplateID(it.TemplateID) && it.Count > 0 {
+			selectedGem = it
+		} else {
+			s.forgeGemID = 0
+		}
+	}
+
 	chromePkt := protocol.NewPacket(protocol.OpUITextInjector)
 	chromePkt.AddByte(0)
 	chromePkt.AddInt(ForgeFormBase)
@@ -244,6 +266,7 @@ func (s *GameSession) refreshForgeStateInPlace() {
 	_ = s.SendPacket(chromePkt)
 
 	upperSpec := "&"
+	gemSpec := "&"
 	titleText := "9名称："
 	if selected != nil {
 		selected.SyncMetaFromTemplate()
@@ -252,17 +275,24 @@ func (s *GameSession) refreshForgeStateInPlace() {
 			qTier = config.QualityCommon
 		}
 		clientProto := config.ClientPrototypeID(selected.TemplateID, qTier)
-		upperSpec = fmt.Sprintf("#%d@0@0@%d", clientProto, selected.InstanceID)
+		upperSpec = fmt.Sprintf("#%d@0@0@%d", uint32(clientProto), selected.InstanceID)
 
-		if selected.CanAppraise() {
-			idState := "未鉴定"
-			if selected.IsIdentified {
-				idState = "已鉴定"
-			}
-			titleText = fmt.Sprintf("%d名称：%s %s(%d级 %s)", forgeTitleColorDigit(qTier), config.QualityTierName(qTier), selected.Name, selected.RequiredLevel, idState)
-		} else {
-			titleText = fmt.Sprintf("%d名称：%s %s(%d级)", forgeTitleColorDigit(qTier), config.QualityTierName(qTier), selected.Name, selected.RequiredLevel)
+		gemSuffix := ""
+		if selectedGem != nil {
+			gemSuffix = " +" + selectedGem.Name
 		}
+		titleText = fmt.Sprintf("%d名称：%s(%d级 凹槽%d/%d)%s", forgeTitleColorDigit(qTier), selected.Name, selected.RequiredLevel, selected.SocketCount, config.MaxEquipmentSockets, gemSuffix)
+	} else if selectedGem != nil {
+		titleText = fmt.Sprintf("9灵石：%s", selectedGem.Name)
+	}
+
+	if selectedGem != nil {
+		badge := int32(0)
+		if selectedGem.Count > 1 {
+			badge = selectedGem.Count
+		}
+		gemProto := config.NormalizeGemTemplateID(selectedGem.TemplateID)
+		gemSpec = fmt.Sprintf("#%d@%d@2@%d", uint32(gemProto), badge, selectedGem.InstanceID)
 	}
 
 	silverText := fmt.Sprintf("9银两：%d", s.player.GetSilver())
@@ -273,6 +303,13 @@ func (s *GameSession) refreshForgeStateInPlace() {
 	upperPkt.AddShort(1)
 	upperPkt.AddString(upperSpec)
 	_ = s.SendPacket(upperPkt)
+
+	gemPkt := protocol.NewPacket(protocol.OpUITextInjector)
+	gemPkt.AddByte(0)
+	gemPkt.AddInt(ForgeGemSlotTable)
+	gemPkt.AddShort(1)
+	gemPkt.AddString(gemSpec)
+	_ = s.SendPacket(gemPkt)
 
 	s.sendForgeLabelText(ForgeSilverLabel, silverText)
 	s.sendForgeLabelText(ForgeTitleLabel, titleText)
@@ -289,12 +326,14 @@ func (s *GameSession) refreshForgeStateInPlace() {
 		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone {
 			it.SyncMetaFromTemplate()
 			cProto = config.ClientPrototypeID(it.TemplateID, it.Quality)
+		} else {
+			cProto = config.NormalizeGemTemplateID(it.TemplateID)
 		}
 		badge := int32(0)
 		if it.Count > 1 {
 			badge = it.Count
 		}
-		cells[i] = fmt.Sprintf("#%d@%d@1@%d", cProto, badge, it.InstanceID)
+		cells[i] = fmt.Sprintf("#%d@%d@1@%d", uint32(cProto), badge, it.InstanceID)
 	}
 
 	bagGridPkt := protocol.NewPacket(protocol.OpUITextInjector)
@@ -319,7 +358,7 @@ func (s *GameSession) sendForgeLabelText(widgetID int32, text string) {
 	_ = s.SendPacket(pkt)
 }
 
-// sendForgeItemDetail 下发物品详细信息弹窗（Form 9），展示完整属性与鉴定资质
+// sendForgeItemDetail 下发物品详细信息弹窗（Form 9），展示完整属性、鉴定资质与凹槽镶嵌状态
 func (s *GameSession) sendForgeItemDetail(item *Item) {
 	if s.player == nil || item == nil {
 		return
@@ -331,17 +370,24 @@ func (s *GameSession) sendForgeItemDetail(item *Item) {
 		item.SyncMetaFromTemplate()
 		protoID = config.ClientPrototypeID(item.TemplateID, item.Quality)
 		if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil {
-			desc = tpl.FormatDetailDescriptionFull(item.Quality, item.EnhanceLevel, item.Durability, item.IsIdentified, item.Qualifications)
+			desc = tpl.FormatDetailDescriptionWithSockets(
+				item.Quality,
+				item.EnhanceLevel,
+				item.Durability,
+				item.IsIdentified,
+				item.Qualifications,
+				item.SocketCount,
+				item.BuildSocketEntries(),
+			)
 		} else {
 			desc = formatItemFallback(item)
 		}
+	} else if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && gemTpl != nil {
+		protoID = item.TemplateID
+		desc = config.FormatGemDetailDescription(gemTpl, item.Count)
 	} else {
 		protoID = item.TemplateID
-		cnt := item.Count
-		if cnt <= 0 {
-			cnt = 1
-		}
-		desc = fmt.Sprintf("%s_*9位置：*0随身_*9数量：*0%d_*9描述：*0随身携带的修行物资", item.Name, cnt)
+		desc = formatItemFallback(item)
 	}
 
 	resPkt := protocol.NewPacket(protocol.OpItemDetail)
@@ -352,14 +398,23 @@ func (s *GameSession) sendForgeItemDetail(item *Item) {
 }
 
 func (s *GameSession) forgeInspectTarget() {
-	if s.forgeTargetID <= 0 {
+	targetID := s.forgeTargetID
+	if targetID <= 0 {
+		targetID = s.forgeGemID
+	}
+	if targetID <= 0 {
 		s.sendForgeNotice("请先放入装备，或点击下方背包物品选择查看")
 		s.refreshForgeStateInPlace()
 		return
 	}
-	it, _, ok := s.player.FindBagItem(s.forgeTargetID)
+	it, _, ok := s.player.FindBagItem(targetID)
 	if !ok || it == nil {
-		s.forgeTargetID = 0
+		if targetID == s.forgeTargetID {
+			s.forgeTargetID = 0
+		}
+		if targetID == s.forgeGemID {
+			s.forgeGemID = 0
+		}
 		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
 		s.refreshForgeStateInPlace()
 		return
@@ -371,6 +426,7 @@ func (s *GameSession) closeForgePage() {
 	s.forgePageOpen = false
 	s.forgeDetailOpen = false
 	s.forgeTargetID = 0
+	s.forgeGemID = 0
 
 	closePkt := protocol.NewPacket(protocol.OpUIForm)
 	closePkt.AddShort(5)
@@ -408,6 +464,13 @@ func forgeAppraiseCost(item *Item) int64 {
 	return req*50 + 100
 }
 
+func forgeSocketCost(nextSlot int8) int64 {
+	if nextSlot <= 0 {
+		nextSlot = 1
+	}
+	return int64(nextSlot) * 1000
+}
+
 func (s *GameSession) handleForgeUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
 	if s.player == nil {
 		return
@@ -436,16 +499,23 @@ func (s *GameSession) handleForgeUIForm(pkt *protocol.Packet, subCmd, resourceID
 		s.handleForgeBagCellClick(pkt, extra)
 	case ForgeUpperSlotTable:
 		s.handleForgeUpperBoxClick(pkt, extra)
+	case ForgeGemSlotTable:
+		s.handleForgeGemBoxClick(pkt, extra)
 	case ForgeBtnEnhance:
 		s.forgeUpgradeLevelTier(s.forgeTargetID)
 	case ForgeBtnQuality:
 		s.forgeUpgradeQuality(s.forgeTargetID)
 	case ForgeBtnAppraise:
 		s.forgeAppraiseItem(s.forgeTargetID)
+	case ForgeBtnSocket:
+		s.forgeOpenSocket(s.forgeTargetID)
+	case ForgeBtnInlay:
+		s.forgeInlayGem(s.forgeTargetID, s.forgeGemID)
 	case ForgeBtnInspect:
 		s.forgeInspectTarget()
 	case ForgeBtnUnload:
 		s.forgeTargetID = 0
+		s.forgeGemID = 0
 		s.refreshForgeStateInPlace()
 	default:
 		s.refreshForgeStateInPlace()
@@ -495,13 +565,19 @@ func (s *GameSession) handleForgeBagCellClick(pkt *protocol.Packet, extra int32)
 		return
 	}
 
-	if selected.Type != ItemTypeEquip && selected.Slot == EquipSlotNone {
-		s.sendForgeNotice("只能放入装备")
+	if selected.Type == ItemTypeEquip || selected.Slot != EquipSlotNone {
+		s.forgeTargetID = selected.InstanceID
 		s.refreshForgeStateInPlace()
 		return
 	}
 
-	s.forgeTargetID = selected.InstanceID
+	if config.IsGemTemplateID(selected.TemplateID) && selected.Count > 0 {
+		s.forgeGemID = selected.InstanceID
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	s.sendForgeNotice("只能放入装备或镶嵌灵石")
 	s.refreshForgeStateInPlace()
 }
 
@@ -532,9 +608,48 @@ func (s *GameSession) handleForgeUpperBoxClick(pkt *protocol.Packet, extra int32
 	case 3:
 		s.forgeAppraiseItem(s.forgeTargetID)
 	case 4:
-		s.forgeInspectTarget()
+		s.forgeOpenSocket(s.forgeTargetID)
 	case 5:
+		s.forgeInspectTarget()
+	case 6:
 		s.forgeTargetID = 0
+		s.refreshForgeStateInPlace()
+	default:
+		s.refreshForgeStateInPlace()
+	}
+}
+
+func (s *GameSession) handleForgeGemBoxClick(pkt *protocol.Packet, extra int32) {
+	if s.forgeGemID <= 0 {
+		s.sendForgeNotice("请先在下方背包选择要镶嵌的灵石")
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	actionCode := int64(0)
+	if len(pkt.Elements) >= 7 {
+		if actVal, ok := pkt.GetInteger(6); ok {
+			actionCode = actVal
+		}
+	}
+
+	if extra != 0 && actionCode == 0 {
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	switch actionCode {
+	case 1:
+		s.forgeInlayGem(s.forgeTargetID, s.forgeGemID)
+	case 2:
+		if it, _, ok := s.player.FindBagItem(s.forgeGemID); ok && it != nil {
+			s.sendForgeItemDetail(it)
+		} else {
+			s.forgeGemID = 0
+			s.refreshForgeStateInPlace()
+		}
+	case 3:
+		s.forgeGemID = 0
 		s.refreshForgeStateInPlace()
 	default:
 		s.refreshForgeStateInPlace()
@@ -698,5 +813,92 @@ func (s *GameSession) forgeAppraiseItem(instanceID int64) {
 	} else {
 		s.sendForgeNotice(fmt.Sprintf("鉴定完成！%s 已激活属性资质", appraised.Name))
 	}
+	s.refreshForgeStateInPlace()
+}
+
+func (s *GameSession) forgeOpenSocket(instanceID int64) {
+	if instanceID <= 0 {
+		s.sendForgeNotice("请先选择背包装备")
+		s.refreshForgeStateInPlace()
+		return
+	}
+	if _, _, inEquip := s.player.FindEquippedItem(instanceID); inEquip {
+		s.sendForgeNotice("仅限背包中的装备可开启凹槽，请先卸下")
+		s.refreshForgeStateInPlace()
+		return
+	}
+	item, _, ok := s.player.FindBagItem(instanceID)
+	if !ok || item == nil {
+		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
+		s.forgeTargetID = 0
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	item.SyncMetaFromTemplate()
+	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		s.sendForgeNotice("只能为装备开启凹槽")
+		s.refreshForgeStateInPlace()
+		return
+	}
+	if item.SocketCount >= config.MaxEquipmentSockets {
+		s.sendForgeNotice(fmt.Sprintf("【%s】已开启全部 %d 个凹槽", item.Name, config.MaxEquipmentSockets))
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	cost := forgeSocketCost(item.SocketCount + 1)
+	if !s.player.DeductSilver(cost) {
+		s.sendForgeNotice(fmt.Sprintf("银两不足，开启第 %d 个凹槽需要 %d 两", item.SocketCount+1, cost))
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	opened, newCount, err := s.player.OpenBagItemSocket(instanceID)
+	if err != nil {
+		s.player.AddSilver(cost)
+		s.sendForgeNotice(err.Error())
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	s.SyncWealth()
+	s.SyncVitals()
+	_ = s.SavePlayer()
+	s.sendForgeNotice(fmt.Sprintf("开孔成功！%s 已开启第 %d/%d 个凹槽（消耗 %d 两）", opened.Name, newCount, config.MaxEquipmentSockets, cost))
+	s.refreshForgeStateInPlace()
+}
+
+func (s *GameSession) forgeInlayGem(equipID, gemID int64) {
+	if equipID <= 0 {
+		s.sendForgeNotice("请先选择背包装备")
+		s.refreshForgeStateInPlace()
+		return
+	}
+	if gemID <= 0 {
+		s.sendForgeNotice("请先在下方背包选择要镶嵌的灵石")
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	equipped, slotIdx, gemTpl, gemRemoved, removedGemID, err := s.player.InlayBagGem(equipID, gemID)
+	if err != nil {
+		s.sendForgeNotice(err.Error())
+		s.refreshForgeStateInPlace()
+		return
+	}
+
+	if gemRemoved {
+		s.forgeGemID = 0
+		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+		ackPkt.AddShort(3)
+		ackPkt.AddInt(int32(removedGemID))
+		_ = s.SendPacket(ackPkt)
+	}
+
+	s.SyncWealth()
+	s.SyncVitals()
+	_ = s.SavePlayer()
+	s.sendForgeNotice(fmt.Sprintf("镶嵌成功！%s 凹槽%d 已镶嵌 %s（%s +%d）", equipped.Name, slotIdx, gemTpl.Name, gemTpl.StatName, gemTpl.Value))
 	s.refreshForgeStateInPlace()
 }

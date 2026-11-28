@@ -841,6 +841,11 @@ func (s *GameSession) sendBattleCombatants() {
 		1,
 		1,
 	))
+	_ = s.SendPacket(newPlayerArmorAppearancePacket(b.playerUnitID, resolvePlayerArmorAppearance(p), false))
+	weaponClass, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(p)
+	for _, pkt := range buildPlayerWeaponAppearancePackets(b.playerUnitID, playerModel, weaponClass, weaponImageID, weaponEffectID, false) {
+		_ = s.SendPacket(pkt)
+	}
 
 	for i, enemy := range b.enemies {
 		pos := enemy.Position
@@ -1070,17 +1075,11 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 
 	p := s.player
 	p.RecalculateStats()
-	if p.TotalStats.MaxHP < 5000 {
-		p.TotalStats.MaxHP = 5000
-	}
-	if p.HP <= 0 || p.HP < p.TotalStats.MaxHP {
+	if p.HP <= 0 {
 		p.HP = p.TotalStats.MaxHP
 	}
-	if p.TotalStats.MaxMP < 2500 {
-		p.TotalStats.MaxMP = 2500
-	}
-	if p.MP < 500 {
-		p.MP = p.TotalStats.MaxMP
+	if p.MP < 0 {
+		p.MP = 0
 	}
 
 	for i := range enemies {
@@ -2160,7 +2159,16 @@ func (s *GameSession) finishBattle(outcome int8) {
 	s.battle.autoPlayerCmd = nil
 	s.battle.autoBattle = false
 	s.battle = nil
-	s.player.State = StateNone
+	if s.player != nil {
+		s.player.State = StateNone
+		if s.player.HP <= 0 {
+			s.player.HP = 1
+		}
+		if s.player.MP < 0 {
+			s.player.MP = 0
+		}
+		s.player.RecalculateStats()
+	}
 	s.suppressNextBattleMapReload = true
 
 	_ = s.SendPacket(newBattleFinishPacket(playerUnitID))
@@ -2197,6 +2205,7 @@ func (s *GameSession) finishBattle(outcome int8) {
 		s.SyncWealth()
 	}
 
+	s.SyncVitals()
 	_ = s.SavePlayer()
 }
 

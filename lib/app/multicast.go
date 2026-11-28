@@ -38,7 +38,10 @@ type scenePlayerSnapshot struct {
 	PKMode        int8
 	Title         string
 	RealmBadge    int8
-	WeaponImageID int32
+	WeaponClass    int8
+	WeaponImageID  int32
+	WeaponEffectID int32
+	ArmorVisual    PlayerArmorAppearance
 	WingEquipped  bool
 	WingMainID    int32
 	WingMirrorID  int32
@@ -388,33 +391,30 @@ func (s *GameSession) snapshotFromPlayer() (scenePlayerSnapshot, bool) {
 	if sectCode <= 0 || sectCode > 8 {
 		sectCode = 1
 	}
-	var weaponImageID int32
-	if p.Equipment != nil {
-		p.Equipment.mu.RLock()
-		if weapon, ok := p.Equipment.Slots[int16(EquipSlotWeapon)]; ok && weapon != nil {
-			weaponImageID = StarterWeaponWorldImage(int(p.SectCode))
-		}
-		p.Equipment.mu.RUnlock()
-	}
+	weaponClass, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(p)
+	armorVisual := resolvePlayerArmorAppearance(p)
 	wingEquipped, wingMainID, wingMirrorID, wingAccentID := resolvePlayerWingAppearance(p)
 	return scenePlayerSnapshot{
-		CharID:        p.CharID,
-		Name:          p.Name,
-		SpriteID:      modelID,
-		SectID:        p.SectID,
-		SectCode:      sectCode,
-		MapID:         mapID,
-		X:             p.X,
-		Y:             p.Y,
-		Level:         p.Level,
-		PKMode:        p.PK.Mode,
-		Title:         p.Title,
-		RealmBadge:    p.RealmBadge,
-		WeaponImageID: weaponImageID,
-		WingEquipped:  wingEquipped,
-		WingMainID:    wingMainID,
-		WingMirrorID:  wingMirrorID,
-		WingAccentID:  wingAccentID,
+		CharID:         p.CharID,
+		Name:           p.Name,
+		SpriteID:       modelID,
+		SectID:         p.SectID,
+		SectCode:       sectCode,
+		MapID:          mapID,
+		X:              p.X,
+		Y:              p.Y,
+		Level:          p.Level,
+		PKMode:         p.PK.Mode,
+		Title:          p.Title,
+		RealmBadge:     p.RealmBadge,
+		WeaponClass:    weaponClass,
+		WeaponImageID:  weaponImageID,
+		WeaponEffectID: weaponEffectID,
+		ArmorVisual:    armorVisual,
+		WingEquipped:   wingEquipped,
+		WingMainID:     wingMainID,
+		WingMirrorID:   wingMirrorID,
+		WingAccentID:   wingAccentID,
 	}, true
 }
 
@@ -579,15 +579,78 @@ func newPlayerWingAppearancePacket(charID int32, equipped bool, mainID, mirrorID
 		AddByte(0)
 }
 
-func newPlayerWeaponAppearancePacket(charID, weaponImageID int32) *protocol.Packet {
+func newPlayerWeaponAppearancePacket(charID int32, weaponClass int8, weaponImageID, weaponEffectID int32, wingEquipped bool) *protocol.Packet {
+	if weaponClass < SectWushuang || weaponClass > SectTianxuan {
+		weaponClass = SectShushan
+	}
+	posture := int8(0)
+	if wingEquipped {
+		posture = 2
+	}
 	return protocol.NewPacket(protocol.OpAppearance).
 		AddByte(1).
 		AddInt(charID).
-		AddByte(4).
-		AddByte(1).
+		AddByte(weaponClass).
+		AddByte(2).
 		AddByte(13).
 		AddInt(weaponImageID).
-		AddByte(0)
+		AddByte(16).
+		AddInt(weaponEffectID).
+		AddByte(posture)
+}
+
+func buildPlayerWeaponAppearancePackets(charID, spriteID int32, weaponClass int8, weaponImageID, weaponEffectID int32, wingEquipped bool, extraClearClasses ...int8) []*protocol.Packet {
+	pkts := make([]*protocol.Packet, 0, 3)
+	cleared := make(map[int8]bool, 3)
+
+	addClear := func(cls int8) {
+		if cls < SectWushuang || cls > SectTianxuan {
+			return
+		}
+		if weaponImageID > 0 && cls == weaponClass {
+			return
+		}
+		if cleared[cls] {
+			return
+		}
+		cleared[cls] = true
+		pkts = append(pkts, newPlayerWeaponAppearancePacket(charID, cls, 0, 0, wingEquipped))
+	}
+
+	// 客户端初始化人物骨骼时会默认挂载造型编号对应的初始武器，未持武或切换兵器类别时需显式清空默认槽位
+	defaultClass := defaultSpriteWeaponClass(spriteID)
+	addClear(defaultClass)
+	for _, cls := range extraClearClasses {
+		addClear(cls)
+	}
+
+	if weaponImageID > 0 && weaponClass >= SectWushuang && weaponClass <= SectTianxuan {
+		pkts = append(pkts, newPlayerWeaponAppearancePacket(charID, weaponClass, weaponImageID, weaponEffectID, wingEquipped))
+	}
+	return pkts
+}
+
+func newPlayerArmorAppearancePacket(charID int32, visual PlayerArmorAppearance, wingEquipped bool) *protocol.Packet {
+	posture := int8(0)
+	if wingEquipped {
+		posture = 2
+	}
+	return protocol.NewPacket(protocol.OpAppearance).
+		AddByte(1).
+		AddInt(charID).
+		AddByte(0).
+		AddByte(5).
+		AddByte(int8(EquipSlotArmor)).
+		AddInt(visual.ArmorID).
+		AddByte(int8(EquipSlotBelt)).
+		AddInt(visual.BeltID).
+		AddByte(int8(EquipSlotPants)).
+		AddInt(visual.PantsID).
+		AddByte(int8(EquipSlotCloak)).
+		AddInt(visual.CloakID).
+		AddByte(int8(EquipSlotGloves)).
+		AddInt(visual.GlovesID).
+		AddByte(posture)
 }
 
 func sendPlayerAppearanceLayers(dst *GameSession, snap scenePlayerSnapshot) {
@@ -595,7 +658,10 @@ func sendPlayerAppearanceLayers(dst *GameSession, snap scenePlayerSnapshot) {
 		return
 	}
 	_ = dst.SendPacket(newPlayerWingAppearancePacket(snap.CharID, snap.WingEquipped, snap.WingMainID, snap.WingMirrorID, snap.WingAccentID))
-	_ = dst.SendPacket(newPlayerWeaponAppearancePacket(snap.CharID, snap.WeaponImageID))
+	_ = dst.SendPacket(newPlayerArmorAppearancePacket(snap.CharID, snap.ArmorVisual, snap.WingEquipped))
+	for _, pkt := range buildPlayerWeaponAppearancePackets(snap.CharID, snap.SpriteID, snap.WeaponClass, snap.WeaponImageID, snap.WeaponEffectID, snap.WingEquipped) {
+		_ = dst.SendPacket(pkt)
+	}
 }
 
 func newPlayerPlacementPacket(charID int32, x, y int16, mapID int32, mode int8) *protocol.Packet {
@@ -724,7 +790,7 @@ func (s *GameSession) broadcastSceneMovement(mapID, charID int32, oldX, oldY, x,
 }
 
 // broadcastPlayerAppearance 将自身穿戴变更后的羽翼与武器外观图层同步给同地图的其他在线玩家
-func (s *GameSession) broadcastPlayerAppearance() {
+func (s *GameSession) broadcastPlayerAppearance(extraClearClasses ...int8) {
 	if s.stage != StageInWorld || s.player == nil {
 		return
 	}
@@ -735,7 +801,11 @@ func (s *GameSession) broadcastPlayerAppearance() {
 	GlobalSceneHub.RegisterOrUpdate(s, snap)
 	for _, peer := range GlobalSceneHub.ListOtherSessions(snap.MapID, snap.CharID) {
 		if !peer.isClosed() {
-			sendPlayerAppearanceLayers(peer, snap)
+			_ = peer.SendPacket(newPlayerWingAppearancePacket(snap.CharID, snap.WingEquipped, snap.WingMainID, snap.WingMirrorID, snap.WingAccentID))
+			_ = peer.SendPacket(newPlayerArmorAppearancePacket(snap.CharID, snap.ArmorVisual, snap.WingEquipped))
+			for _, pkt := range buildPlayerWeaponAppearancePackets(snap.CharID, snap.SpriteID, snap.WeaponClass, snap.WeaponImageID, snap.WeaponEffectID, snap.WingEquipped, extraClearClasses...) {
+				_ = peer.SendPacket(pkt)
+			}
 		}
 	}
 }

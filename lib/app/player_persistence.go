@@ -160,7 +160,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	p.RegisterModifier(p.Equipment)
 	p.RegisterModifier(p.EssenceSlot)
 
-	// 同步模板配置并在读档阶段自动卸载不满足当前等级或门派要求的旧存档装备
+	// 同步模板配置并在读档阶段自动卸载不满足当前等级或门派要求的旧存档装备，同时规范化灵石编号
 	if p.Equipment != nil && p.Bag != nil {
 		var invalidSlots []int16
 		p.Equipment.mu.RLock()
@@ -169,6 +169,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 				continue
 			}
 			it.SyncMetaFromTemplate()
+			normalizeItemLegacyGems(it)
 			if !it.CanAppraise() {
 				it.IsIdentified = false
 				it.Qualifications = nil
@@ -192,13 +193,17 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	if p.Bag != nil {
 		p.Bag.mu.RLock()
 		for _, it := range p.Bag.Slots {
-			if it != nil && it.Type == ItemTypeEquip {
+			if it == nil {
+				continue
+			}
+			if it.Type == ItemTypeEquip {
 				it.SyncMetaFromTemplate()
 				if !it.CanAppraise() {
 					it.IsIdentified = false
 					it.Qualifications = nil
 				}
 			}
+			normalizeItemLegacyGems(it)
 		}
 		p.Bag.mu.RUnlock()
 	}

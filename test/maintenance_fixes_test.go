@@ -161,8 +161,8 @@ func TestShopOverflowMaxBuyAndConsumableDelivery(t *testing.T) {
 		t.Fatalf("溢出数量购买不应扣减或增加仙晶: %d", player.Wealth.ImmortalCrystals)
 	}
 
-	// 超过 MaxBuyCount (5) 拦截
-	if err := npc.DispatchPurchase(bridge, 70026, 1600090030, 6); err != nil {
+	// 超过 MaxBuyCount (99) 拦截
+	if err := npc.DispatchPurchase(bridge, 70026, 1600090030, 100); err != nil {
 		t.Fatalf("执行超限购买拦截流程失败: %v", err)
 	}
 	if player.Wealth.ImmortalCrystals != 100 {
@@ -187,6 +187,8 @@ func TestShopOverflowMaxBuyAndConsumableDelivery(t *testing.T) {
 	session := app.NewGameSession(serverConn)
 	session.SetPlayerForTest(player)
 	session.SetStageForTest(app.StageInWorld)
+	player.Build.BuildOne.Vitality = 100
+	player.RecalculateStats()
 	session.StartBattleWithEnemies(nil, []app.BattleEnemyCombatant{
 		{ID: 70002, Name: "木桩", Level: 1, HP: 5000, MaxHP: 5000, PhysAtk: 10},
 	})

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"tw_wind/config"
 	"tw_wind/lib/app"
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/protocol"
@@ -592,17 +593,25 @@ func TestPlaySectDescriptionAndNativeCreation(t *testing.T) {
 		t.Fatalf("期望收到角色列表，实际收到: %v, err: %v", listPkt, err)
 	}
 
-	// 校验映射结果：羽族女性应正确解析出 SpriteID=200422, Gender=0, HairID=22
+	// 校验映射结果：羽族女性剥离默认蜀山兵器位后应解析出 SpriteID=200022, Gender=0
 	spriteID, _ := listPkt.GetInt(3)
 	gender, _ := listPkt.GetByte(4)
-	if spriteID != 200422 || gender != 0 {
-		t.Fatalf("外显模型映射异常: SpriteID=%d (期望 200422), Gender=%d (期望 0)", spriteID, gender)
+	if spriteID != 200022 || gender != 0 {
+		t.Fatalf("外显模型映射异常: SpriteID=%d (期望 200022), Gender=%d (期望 0)", spriteID, gender)
 	}
 
-	// 校验扩展字段第 8 项（extra 7，全局第 15 项）的发型头像
-	hairID, _ := listPkt.GetInt(15)
-	if hairID != 22 {
-		t.Fatalf("发型头像字段未正确定位: HairID=%d (期望 22)", hairID)
+	// 校验未穿戴装备时的衣服、腰带、护腿底图及鞋子/武器/羽翼清零占位
+	armorID, _ := listPkt.GetInt(10)
+	beltID, _ := listPkt.GetInt(11)
+	pantsID, _ := listPkt.GetInt(12)
+	shoesID, _ := listPkt.GetInt(15)
+	if armorID != 112000000 || beltID != 121000000 || pantsID != 114000000 || shoesID != 0 {
+		t.Fatalf("选角默认外观槽位异常: armor=%d belt=%d pants=%d shoes=%d", armorID, beltID, pantsID, shoesID)
+	}
+	for _, zeroIdx := range []int{16, 17, 19, 20, 21} {
+		if val, _ := listPkt.GetInt(zeroIdx); val != 0 {
+			t.Fatalf("未装备武器或羽翼时槽位 %d 期望为 0，实际为 %d", zeroIdx, val)
+		}
 	}
 
 	// 测试角色删除功能（OpCode 1081 携带动作码 1）
@@ -811,4 +820,202 @@ func TestPlayerBaseDataAvatarPortraitMapping(t *testing.T) {
 		_ = clientConn.Close()
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// TestCharacterListAppearanceMatchesInGameEquipment 验证角色选择界面（OpCharacterList 1080）与进图后（OpAppearance 1603）的外观图层完全一致
+func TestCharacterListAppearanceMatchesInGameEquipment(t *testing.T) {
+	store, cleanup := setupTestGameEnvironment(t)
+	defer cleanup()
+
+	listener, addr := startTestTCPServer(t)
+	defer listener.Close()
+
+	// 用例一：已穿戴防具、仙品门派武器与高阶羽翼的女性羽族昆仑角色（模拟 120 级满配外观）
+	accWinged, err := user.DefaultAccounts.AuthenticateOrRegister("list_appear_winged", "Pass1234")
+	if err != nil {
+		t.Fatalf("注册带翅测试账号失败: %v", err)
+	}
+	wingedPlayer := app.NewPlayer(nil, accWinged.AccountID, 0, 0, "123", 54, 0, 200422)
+	wingedPlayer.Level = 120
+	wingedEquipIDs := []struct {
+		tid     int32
+		quality int8
+	}{
+		{207050004, config.QualityImmortal},   // 70 级衣服
+		{407050034, config.QualityImmortal},   // 70 级腰带
+		{507050014, config.QualityImmortal},   // 70 级护腿
+		{1007050014, config.QualityImmortal},  // 70 级披风
+		{307550134, config.QualityImmortal},   // 75 级手套
+		{1610050047, config.QualityImmortal},  // 100 级仙品昆仑法杖
+		{1911053301, config.QualityImmortal},  // 110 级仙品罗象之羽
+	}
+	for _, spec := range wingedEquipIDs {
+		it, itemErr := app.NewEquipmentItemFromTemplate(spec.tid, spec.quality)
+		if itemErr != nil {
+			t.Fatalf("构造装备模板 %d 失败: %v", spec.tid, itemErr)
+		}
+		if _, addErr := wingedPlayer.AddBagItem(it); addErr != nil {
+			t.Fatalf("放入背包失败 %d: %v", spec.tid, addErr)
+		}
+		if _, _, eqErr := wingedPlayer.EquipItemFromBag(it.InstanceID); eqErr != nil {
+			t.Fatalf("穿戴装备 %d 失败: %v", spec.tid, eqErr)
+		}
+	}
+	wingedRec, err := wingedPlayer.ToRecord()
+	if err != nil {
+		t.Fatalf("序列化带翅角色失败: %v", err)
+	}
+	createdWinged, err := store.CreateCharacter(accWinged.AccountID, 0, wingedRec)
+	if err != nil {
+		t.Fatalf("写入带翅角色存档失败: %v", err)
+	}
+
+	ticket1, err := user.DefaultAccounts.IssueTicket(accWinged.AccountID, accWinged.Username)
+	if err != nil {
+		t.Fatalf("签发门票1失败: %v", err)
+	}
+	conn1, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("连接服务器1失败: %v", err)
+	}
+	defer conn1.Close()
+	_ = conn1.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = conn1.Write([]byte{0x00, 0x01})
+
+	auth1 := protocol.NewPacket(protocol.OpLoginGateway)
+	auth1.AddInt(int32(accWinged.AccountID))
+	auth1.AddInt(ticket1)
+	if err := protocol.WriteFrame(conn1, auth1); err != nil {
+		t.Fatalf("发送鉴权包1失败: %v", err)
+	}
+
+	listPkt1, err := protocol.ReadFrame(conn1)
+	if err != nil || listPkt1.OpCode != protocol.OpCharacterList {
+		t.Fatalf("期望收到选角列表 1080，实际: %v, err=%v", listPkt1, err)
+	}
+	if len(listPkt1.Elements) != 23 {
+		t.Fatalf("选角列表单角色总字段数异常: got=%d, want=23", len(listPkt1.Elements))
+	}
+
+	assertIntAt := func(pkt *protocol.Packet, idx int, want int32, label string) {
+		t.Helper()
+		got, ok := pkt.GetInt(idx)
+		if !ok || got != want {
+			t.Fatalf("%s 不匹配 (index=%d): got=%d (ok=%v), want=%d", label, idx, got, ok, want)
+		}
+	}
+	assertIntAt(listPkt1, 3, 200022, "选角造型编号")
+	assertIntAt(listPkt1, 10, 112020000, "选角衣服贴图")
+	assertIntAt(listPkt1, 11, 121040000, "选角腰带贴图")
+	assertIntAt(listPkt1, 12, 114020000, "选角护腿贴图")
+	assertIntAt(listPkt1, 13, 122020000, "选角披风贴图")
+	assertIntAt(listPkt1, 15, 0, "选角鞋子贴图(禁止误填头像ID)")
+	assertIntAt(listPkt1, 16, 105030000, "选角武器贴图")
+	assertIntAt(listPkt1, 17, 130000000, "选角武器光效贴图")
+	assertIntAt(listPkt1, 19, 9050000, "选角羽翼主层贴图")
+	assertIntAt(listPkt1, 20, 9050000, "选角羽翼对称层贴图")
+	assertIntAt(listPkt1, 21, 9060000, "选角羽翼外圈贴图")
+
+	select1 := protocol.NewPacket(protocol.OpSelectCharacter)
+	select1.AddInt(createdWinged.CharID)
+	if err := protocol.WriteFrame(conn1, select1); err != nil {
+		t.Fatalf("发送选角进图1失败: %v", err)
+	}
+
+	var (
+		gotWingPkt   *protocol.Packet
+		gotArmorPkt  *protocol.Packet
+		gotWeaponPkt *protocol.Packet
+	)
+	for {
+		frame, readErr := protocol.ReadFrame(conn1)
+		if readErr != nil {
+			t.Fatalf("读取进图数据包失败: %v", readErr)
+		}
+		if frame.OpCode == protocol.OpAppearance && len(frame.Elements) >= 6 {
+			slotTag, _ := frame.GetByte(4)
+			if slotTag == 17 {
+				gotWingPkt = frame
+			} else if slotTag == int8(app.EquipSlotArmor) {
+				gotArmorPkt = frame
+			} else if slotTag == 13 {
+				if val, _ := frame.GetInt(5); val > 0 {
+					gotWeaponPkt = frame
+				}
+			}
+		}
+		if frame.OpCode == protocol.OpMovement {
+			break
+		}
+	}
+	if gotWingPkt == nil || gotArmorPkt == nil || gotWeaponPkt == nil {
+		t.Fatalf("进图后缺少关键外观包: wing=%v armor=%v weapon=%v", gotWingPkt != nil, gotArmorPkt != nil, gotWeaponPkt != nil)
+	}
+	assertIntAt(gotWingPkt, 5, 9050000, "进图羽翼主层")
+	assertIntAt(gotWingPkt, 7, 9050000, "进图羽翼对称层")
+	assertIntAt(gotWingPkt, 9, 9060000, "进图羽翼外圈")
+	assertIntAt(gotArmorPkt, 5, 112020000, "进图衣服图层")
+	assertIntAt(gotArmorPkt, 7, 121040000, "进图腰带图层")
+	assertIntAt(gotArmorPkt, 9, 114020000, "进图护腿图层")
+	assertIntAt(gotArmorPkt, 11, 122020000, "进图披风图层")
+	assertIntAt(gotArmorPkt, 13, 120040000, "进图手套图层")
+	if wCls, _ := gotWeaponPkt.GetByte(2); wCls != app.SectKunlun {
+		t.Fatalf("进图武器门派类别错误: got=%d, want=%d", wCls, app.SectKunlun)
+	}
+	assertIntAt(gotWeaponPkt, 5, 105030000, "进图武器主贴图")
+	assertIntAt(gotWeaponPkt, 7, 130000000, "进图武器光效")
+
+	// 用例二：未穿戴羽翼、手持 1 级昆仑法杖的男性羽族角色，需剥离默认蜀山剑位并精准展示 105000000
+	accGround, err := user.DefaultAccounts.AuthenticateOrRegister("list_appear_ground", "Pass1234")
+	if err != nil {
+		t.Fatalf("注册无翅测试账号失败: %v", err)
+	}
+	groundPlayer := app.NewPlayer(nil, accGround.AccountID, 0, 0, "昆仑道长", 54, 1, 100412)
+	groundWeapon, err := app.NewEquipmentItemFromTemplate(1600150040, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("构造 1 级昆仑法杖失败: %v", err)
+	}
+	if _, err := groundPlayer.AddBagItem(groundWeapon); err != nil {
+		t.Fatalf("放入背包失败: %v", err)
+	}
+	if _, _, err := groundPlayer.EquipItemFromBag(groundWeapon.InstanceID); err != nil {
+		t.Fatalf("穿戴 1 级昆仑法杖失败: %v", err)
+	}
+	groundRec, err := groundPlayer.ToRecord()
+	if err != nil {
+		t.Fatalf("序列化无翅角色失败: %v", err)
+	}
+	if _, err := store.CreateCharacter(accGround.AccountID, 0, groundRec); err != nil {
+		t.Fatalf("写入无翅角色存档失败: %v", err)
+	}
+
+	ticket2, err := user.DefaultAccounts.IssueTicket(accGround.AccountID, accGround.Username)
+	if err != nil {
+		t.Fatalf("签发门票2失败: %v", err)
+	}
+	conn2, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("连接服务器2失败: %v", err)
+	}
+	defer conn2.Close()
+	_ = conn2.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = conn2.Write([]byte{0x00, 0x01})
+
+	auth2 := protocol.NewPacket(protocol.OpLoginGateway)
+	auth2.AddInt(int32(accGround.AccountID))
+	auth2.AddInt(ticket2)
+	if err := protocol.WriteFrame(conn2, auth2); err != nil {
+		t.Fatalf("发送鉴权包2失败: %v", err)
+	}
+
+	listPkt2, err := protocol.ReadFrame(conn2)
+	if err != nil || listPkt2.OpCode != protocol.OpCharacterList {
+		t.Fatalf("期望收到选角列表2 1080，实际: %v, err=%v", listPkt2, err)
+	}
+	assertIntAt(listPkt2, 3, 100012, "无翅男性羽族选角造型编号")
+	assertIntAt(listPkt2, 16, 105000000, "无翅选角昆仑法杖贴图")
+	assertIntAt(listPkt2, 17, 0, "凡品武器光效")
+	assertIntAt(listPkt2, 19, 0, "无翅选角羽翼主层")
+	assertIntAt(listPkt2, 20, 0, "无翅选角羽翼对称层")
+	assertIntAt(listPkt2, 21, 0, "无翅选角羽翼外圈")
 }

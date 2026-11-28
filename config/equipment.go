@@ -35,6 +35,10 @@ const (
 	QualTierGood      = "优质"
 	QualTierExcellent = "卓越"
 	QualTierPerfect   = "完美"
+
+	// 物理与法术职业组门派编码，用于区分四物理派与四法术派共享装备
+	SectGroupPhysical int8 = 101
+	SectGroupMagic    int8 = 102
 )
 
 // QualificationEntry 描述装备鉴定后单条属性的资质档位与百分比加成
@@ -323,12 +327,43 @@ func (t *EquipmentTemplate) AdaptQualifications(qualityTier int8, existing []Qua
 	return result
 }
 
-// ParseSectCode 将门派名称解析为服务端内部门派编号（0 表示通用，1 至 8 对应八大门派）
+// IsPhysicalSect 判断门派编号是否属于物理职业（无双城、影舞门、碧云宫、蜀山派）
+func IsPhysicalSect(sectCode int8) bool {
+	return sectCode >= 1 && sectCode <= 4
+}
+
+// IsMagicSect 判断门派编号是否属于法术职业（昆仑派、蓬莱派、星魂殿、天玄宗）
+func IsMagicSect(sectCode int8) bool {
+	return sectCode >= 5 && sectCode <= 8
+}
+
+// ParseSectCode 将门派名称解析为服务端内部门派编码（0 表示通用，1 至 8 为单门派，101/102 为物理/法术职业组）
 func ParseSectCode(sect string) int8 {
 	s := strings.TrimSpace(sect)
-	switch {
-	case s == "" || s == "通用" || s == "不限":
+	if s == "" || s == "通用" || s == "不限" {
 		return 0
+	}
+
+	physHits := 0
+	for _, kw := range []string{"无双", "影舞", "碧云", "蜀山"} {
+		if strings.Contains(s, kw) {
+			physHits++
+		}
+	}
+	magHits := 0
+	for _, kw := range []string{"昆仑", "蓬莱", "星魂", "天玄"} {
+		if strings.Contains(s, kw) {
+			magHits++
+		}
+	}
+	if strings.Contains(s, "物理") || (physHits >= 2 && magHits == 0) {
+		return SectGroupPhysical
+	}
+	if strings.Contains(s, "法术") || strings.Contains(s, "法系") || (magHits >= 2 && physHits == 0) {
+		return SectGroupMagic
+	}
+
+	switch {
 	case strings.Contains(s, "无双"):
 		return 1
 	case strings.Contains(s, "影舞"):
@@ -346,14 +381,30 @@ func ParseSectCode(sect string) int8 {
 	case strings.Contains(s, "天玄"):
 		return 8
 	default:
-		if v, err := strconv.Atoi(s); err == nil && v >= 0 && v <= 8 {
-			return int8(v)
+		if v, err := strconv.Atoi(s); err == nil {
+			if (v >= 0 && v <= 8) || v == int(SectGroupPhysical) || v == int(SectGroupMagic) {
+				return int8(v)
+			}
 		}
 		return 0
 	}
 }
 
-// SectDisplayName 根据门派编号返回规范门派名称
+// CanSectEquip 判断指定门派角色是否允许穿戴目标门派限制的装备
+func CanSectEquip(requiredSect int8, playerSect int8) bool {
+	if requiredSect == 0 || playerSect == 0 {
+		return true
+	}
+	if requiredSect == SectGroupPhysical {
+		return IsPhysicalSect(playerSect)
+	}
+	if requiredSect == SectGroupMagic {
+		return IsMagicSect(playerSect)
+	}
+	return requiredSect == playerSect
+}
+
+// SectDisplayName 根据门派或职业组编码返回规范展示名称
 func SectDisplayName(sectCode int8) string {
 	switch sectCode {
 	case 1:
@@ -372,8 +423,31 @@ func SectDisplayName(sectCode int8) string {
 		return "星魂殿"
 	case 8:
 		return "天玄宗"
+	case SectGroupPhysical:
+		return "物理门派（无双城/影舞门/碧云宫/蜀山派）"
+	case SectGroupMagic:
+		return "法术门派（昆仑派/蓬莱派/星魂殿/天玄宗）"
 	default:
 		return "通用"
+	}
+}
+
+// RequiredSectDetailText 返回物品详情界面展示的门派限制文案，通用装备返回空字符串
+func RequiredSectDetailText(requiredSect string) string {
+	code := ParseSectCode(requiredSect)
+	switch code {
+	case 0:
+		return ""
+	case SectGroupPhysical:
+		return "无双城 影舞门 碧云宫 蜀山派"
+	case SectGroupMagic:
+		return "昆仑派 蓬莱派 星魂殿 天玄宗"
+	default:
+		trimmed := strings.TrimSpace(requiredSect)
+		if trimmed != "" && trimmed != "通用" && trimmed != "不限" {
+			return trimmed
+		}
+		return SectDisplayName(code)
 	}
 }
 
@@ -469,6 +543,11 @@ func (t *EquipmentTemplate) FormatDetailDescriptionForItem(qualityTier int8, enh
 
 // FormatDetailDescriptionFull 构建包含装备基础属性、鉴定状态与资质词条的完整物品信息文本（OpCode 1032）
 func (t *EquipmentTemplate) FormatDetailDescriptionFull(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry) string {
+	return t.FormatDetailDescriptionWithSockets(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, 0, nil)
+}
+
+// FormatDetailDescriptionWithSockets 构建包含装备基础属性、鉴定资质与凹槽宝石信息的完整物品信息文本（OpCode 1032）
+func (t *EquipmentTemplate) FormatDetailDescriptionWithSockets(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry) string {
 	if qualityTier < QualityCommon {
 		qualityTier = ParseQualityTier(t.Quality)
 	}
@@ -490,8 +569,8 @@ func (t *EquipmentTemplate) FormatDetailDescriptionFull(qualityTier int8, enhanc
 	lines = append(lines, "*9品质："+colorTag+qualityName)
 	lines = append(lines, fmt.Sprintf("*9等级：*0%d", t.RequiredLevel))
 
-	if t.RequiredSect != "" && t.RequiredSect != "通用" {
-		lines = append(lines, "*9门派：*0"+t.RequiredSect)
+	if sectText := RequiredSectDetailText(t.RequiredSect); sectText != "" {
+		lines = append(lines, "*9门派：*0"+sectText)
 	}
 
 	dur := currentDurability
@@ -542,6 +621,8 @@ func (t *EquipmentTemplate) FormatDetailDescriptionFull(qualityTier int8, enhanc
 			}
 		}
 	}
+
+	lines = AppendSocketDetailLines(lines, socketCount, sockets)
 
 	if t.SpecialEffects != "" {
 		effects := strings.Split(t.SpecialEffects, ",")
@@ -709,7 +790,7 @@ func GetSectStarterTemplates(sectCode int8, maxReqLevel int16) []*EquipmentTempl
 			continue
 		}
 		reqSect := ParseSectCode(tpl.RequiredSect)
-		if reqSect != 0 && sectCode != 0 && reqSect != sectCode {
+		if !CanSectEquip(reqSect, sectCode) {
 			continue
 		}
 		result = append(result, tpl)
@@ -923,17 +1004,16 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		PartName:           "武器",
 		Slot:               13,
 		RequiredLevel:      1,
-		RequiredSect:       "通用",
+		RequiredSect:       "蜀山派",
 		Quality:            "仙品",
 		MaxDurability:      140,
-		PhysAtk:            42,
-		MagAtk:             36,
-		Speed:              2,
+		PhysAtk:            45,
 		Hit:                6,
 		SpecialEffects:     "珍宝",
 		SpecialSkills:      "必中",
 		PriceCrystal:       50,
 		Description:        "百年桃木削制而成的入门长剑，轻灵趁手。",
+		NextTemplateID:     1601050030,
 		QualityPctPerStep:  DefaultQualityPctPerStep,
 		UpgradePctPerLevel: DefaultUpgradePctPerLevel,
 	},
@@ -947,7 +1027,6 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		Quality:            "仙品",
 		MaxDurability:      140,
 		PhysAtk:            45,
-		PhysDef:            4,
 		Hit:                6,
 		PriceCrystal:       50,
 		Description:        "白蜡木杆配精铁枪尖，红缨随风轻扬。",
@@ -964,8 +1043,7 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		RequiredSect:       "影舞门",
 		Quality:            "仙品",
 		MaxDurability:      140,
-		PhysAtk:            44,
-		Speed:              4,
+		PhysAtk:            45,
 		Hit:                6,
 		PriceCrystal:       50,
 		Description:        "刃身狭长如柳叶，轻巧锋锐，便于贴身施展。",
@@ -982,9 +1060,8 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		RequiredSect:       "碧云宫",
 		Quality:            "仙品",
 		MaxDurability:      140,
-		PhysAtk:            44,
-		Speed:              2,
-		Hit:                8,
+		PhysAtk:            45,
+		Hit:                6,
 		PriceCrystal:       50,
 		Description:        "坚韧檀木弯制而成的猎弓，弓弦柔韧精准。",
 		NextTemplateID:     1601050020,
@@ -992,20 +1069,20 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		UpgradePctPerLevel: DefaultUpgradePctPerLevel,
 	},
 	{
-		TemplateID:         10090001,
-		Name:               "皮盔",
+		TemplateID:         13590000,
+		Name:               "精钢战盔",
 		PartName:           "头部",
 		Slot:               1,
-		RequiredLevel:      1,
-		RequiredSect:       "通用",
+		RequiredLevel:      35,
+		RequiredSect:       "无双城 影舞门 碧云宫 蜀山派",
 		Quality:            "仙品",
-		MaxDurability:      140,
-		PhysDef:            9,
-		MagDef:             8,
-		MaxHP:              32,
+		MaxDurability:      160,
+		PhysAtk:            21,
+		MaxHP:              44,
+		MaxMP:              126,
 		PriceCrystal:       50,
-		Description:        "熟牛皮缝制的护头皮盔，轻便结实。",
-		NextTemplateID:     11050001,
+		Description:        "精钢铸就，坚韧异常，百刃不侵。",
+		NextTemplateID:     14550001,
 		QualityPctPerStep:  DefaultQualityPctPerStep,
 		UpgradePctPerLevel: DefaultUpgradePctPerLevel,
 	},
@@ -1018,9 +1095,8 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		RequiredSect:       "通用",
 		Quality:            "仙品",
 		MaxDurability:      140,
-		PhysDef:            14,
-		MagDef:             11,
-		MaxHP:              55,
+		PhysDef:            18,
+		Dodge:              6,
 		SpecialEffects:     "神佑",
 		PriceCrystal:       50,
 		Description:        "韧皮缀合而成的贴身轻甲，扎实耐用。",
@@ -1037,10 +1113,8 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		RequiredSect:       "通用",
 		Quality:            "仙品",
 		MaxDurability:      140,
-		PhysDef:            5,
-		MagDef:             5,
-		Speed:              8,
-		Dodge:              4,
+		MagDef:             11,
+		Speed:              1,
 		PriceCrystal:       50,
 		Description:        "千层底青布快鞋，轻便耐行。",
 		NextTemplateID:     601050020,
@@ -1048,20 +1122,20 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		UpgradePctPerLevel: DefaultUpgradePctPerLevel,
 	},
 	{
-		TemplateID:         800090005,
+		TemplateID:         800090130,
 		Name:               "青玉挂坠",
 		PartName:           "项链",
 		Slot:               6,
 		RequiredLevel:      1,
-		RequiredSect:       "通用",
+		RequiredSect:       "昆仑派 蓬莱派 星魂殿 天玄宗",
 		Quality:            "仙品",
 		MaxDurability:      140,
-		MagAtk:             10,
-		MagDef:             8,
-		MaxMP:              32,
+		MagAtk:             3,
+		MaxHP:              16,
+		Hit:                9,
 		PriceCrystal:       50,
-		Description:        "山中青玉磨制的随身挂坠，触手生凉。",
-		NextTemplateID:     801050005,
+		Description:        "山中青玉磨制的法系随身挂坠，触手生凉。",
+		NextTemplateID:     801050130,
 		QualityPctPerStep:  DefaultQualityPctPerStep,
 		UpgradePctPerLevel: DefaultUpgradePctPerLevel,
 	},
@@ -1074,9 +1148,8 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		RequiredSect:       "通用",
 		Quality:            "凡品",
 		MaxDurability:      200,
-		MagAtk:             48,
-		MagDef:             64,
-		Speed:              16,
+		MagAtk:             78,
+		MagDef:             137,
 		SpecialSkills:      "风刃连舞",
 		PriceCrystal:       50,
 		Description:        "此羽毛有双层的光环，里面那一环为褐色外面的为橙色。",
@@ -1102,7 +1175,7 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		UpgradePctPerLevel: DefaultUpgradePctPerLevel,
 	},
 	{
-		TemplateID:         1612550030,
+		TemplateID:         1612550039,
 		Name:               "无极镇妖",
 		PartName:           "武器",
 		Slot:               13,

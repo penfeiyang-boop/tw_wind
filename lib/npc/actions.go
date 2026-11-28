@@ -241,6 +241,7 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 		}
 
 		// 若为装备，放入玩家随身背包
+		purchasedQty := quantity
 		if targetGoods.Slot > 0 {
 			info := EquippedItemInfo{
 				InstanceID: 0,
@@ -263,6 +264,7 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 				if addedCount == 0 {
 					return nil
 				}
+				purchasedQty = addedCount
 				totalCrystal = targetGoods.PriceCrystal * addedCount
 			}
 		} else {
@@ -275,8 +277,8 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 
 		ctx.Session.SyncWealth()
 		_ = ctx.Session.SavePlayer()
-		ctx.Session.SendNotice(fmt.Sprintf("购买成功：消耗 %d 仙晶购得【%s】并放入随身背包！", totalCrystal, targetGoods.Name))
-		ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处消耗 %d 仙晶购得【%s】，已放入随身背包。", ctx.NPC.Name, totalCrystal, targetGoods.Name))
+		ctx.Session.SendNotice(fmt.Sprintf("购买成功：消耗 %d 仙晶购得【%s】x%d 并放入随身背包！", totalCrystal, targetGoods.Name, purchasedQty))
+		ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处消耗 %d 仙晶购得【%s】x%d，已放入随身背包。", ctx.NPC.Name, totalCrystal, targetGoods.Name, purchasedQty))
 		return nil
 	}
 
@@ -292,6 +294,7 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 	}
 
 	// 若为普通银两装备，放入随身背包
+	purchasedQty := quantity
 	if targetGoods.Slot > 0 {
 		info := EquippedItemInfo{
 			InstanceID: 0,
@@ -314,6 +317,7 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 			if addedCount == 0 {
 				return nil
 			}
+			purchasedQty = addedCount
 			totalCost = int64(targetGoods.PriceSilver) * int64(addedCount)
 		}
 	} else {
@@ -326,8 +330,8 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 
 	ctx.Session.SyncWealth()
 	_ = ctx.Session.SavePlayer()
-	ctx.Session.SendNotice(fmt.Sprintf("购买成功：获得【%s】x%d，消耗银两 %d，已放入随身背包。", targetGoods.Name, quantity, totalCost))
-	ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处购得【%s】x%d，已放入随身背包。", ctx.NPC.Name, targetGoods.Name, quantity))
+	ctx.Session.SendNotice(fmt.Sprintf("购买成功：获得【%s】x%d，消耗银两 %d，已放入随身背包。", targetGoods.Name, purchasedQty, totalCost))
+	ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处购得【%s】x%d，已放入随身背包。", ctx.NPC.Name, targetGoods.Name, purchasedQty))
 	return nil
 }
 

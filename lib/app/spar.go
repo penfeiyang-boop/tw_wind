@@ -595,6 +595,9 @@ func startPvPSparBattle(host, guest *GameSession) {
 	GlobalSparHub.ClearCharacter(f1.unitID)
 	unlockSessionsInOrder(host, guest)
 
+	host.sendCharacterSkillList()
+	guest.sendCharacterSkillList()
+
 	sb.start()
 	log.Printf("[Spar] 玩家 %s (ID: %d) 与 %s (ID: %d) 开启双人切磋", f0.name, f0.unitID, f1.name, f1.unitID)
 }
@@ -621,6 +624,11 @@ func (sb *SparBattle) start() {
 				1,
 			)
 			out = append(out, sparOutboundPacket{viewer.session, pkt})
+			out = append(out, sparOutboundPacket{viewer.session, newPlayerArmorAppearancePacket(f.unitID, resolvePlayerArmorAppearance(f.player), false)})
+			weaponClass, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(f.player)
+			for _, wPkt := range buildPlayerWeaponAppearancePackets(f.unitID, f.modelID, weaponClass, weaponImageID, weaponEffectID, false) {
+				out = append(out, sparOutboundPacket{viewer.session, wPkt})
+			}
 		}
 	}
 

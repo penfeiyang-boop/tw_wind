@@ -48,6 +48,11 @@ func TestTrialBattleEnterAndRoundSettlement(t *testing.T) {
 	player.MapID = tw_map.ChanganMapID
 	player.X = 12
 	player.Y = 46
+	player.Build.BuildOne.Vitality = 400
+	player.LifeSkills[app.LifeSkillMeditation] = 20
+	player.RecalculateStats()
+	player.HP = player.TotalStats.MaxHP
+	player.MP = player.TotalStats.MaxMP
 	player.Wealth.SilverCoins = 500
 	player.Exp = 0
 
@@ -355,8 +360,11 @@ func TestBattleMidCombatAutoSkillSwitch(t *testing.T) {
 	player.MapID = tw_map.ChanganMapID
 	player.X = 12
 	player.Y = 46
-	player.TotalStats.MaxMP = 500
-	player.MP = 500
+	player.Build.BuildOne.Vitality = 200
+	player.LifeSkills[app.LifeSkillMeditation] = 25
+	player.RecalculateStats()
+	player.HP = player.TotalStats.MaxHP
+	player.MP = player.TotalStats.MaxMP
 
 	session := app.NewGameSession(serverConn)
 	session.SetPlayerForTest(player)
@@ -575,6 +583,210 @@ func TestAutoBattleContinuousTurnsWithoutClientResendAndCancel(t *testing.T) {
 		return pkt.OpCode == protocol.OpBattleAction && int32(rnd) == 3
 	}) {
 		t.Fatalf("取消自动战斗后第 3 回合不应继续自动出招")
+	}
+
+	_ = serverConn.Close()
+	<-done
+}
+
+// TestBattleVitalsConsistencyAndHUDBarSync 验证进战参战封包、胜场经验同步与战后/换装血蓝怒气同步均使用真实上限且不污染怒气槽
+func TestBattleVitalsConsistencyAndHUDBarSync(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	var (
+		mu       sync.Mutex
+		received []*protocol.Packet
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			pkt, err := protocol.ReadFrame(clientConn)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			received = append(received, pkt)
+			mu.Unlock()
+		}
+	}()
+
+	player := app.NewPlayer(serverConn, 3101, 0, 991, "羽族星君", 54, 0, 200422)
+	player.Level = 120
+	player.MapID = tw_map.ChanganMapID
+	player.X = 15
+	player.Y = 47
+	player.SP = 45
+
+	ring, err := app.NewEquipmentItemFromTemplate(907050124, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("构造戒指失败: %v", err)
+	}
+	if _, err := player.AddBagItem(ring); err != nil {
+		t.Fatalf("放入戒指失败: %v", err)
+	}
+	if _, _, err := player.EquipItemFromBag(ring.InstanceID); err != nil {
+		t.Fatalf("穿戴戒指失败: %v", err)
+	}
+
+	helmet, err := app.NewEquipmentItemFromTemplate(16550103, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("构造头盔失败: %v", err)
+	}
+	if _, err := player.AddBagItem(helmet); err != nil {
+		t.Fatalf("放入头盔失败: %v", err)
+	}
+
+	player.RecalculateStats()
+	if player.TotalStats.MaxHP >= 5000 || player.TotalStats.MaxMP >= 2500 {
+		t.Fatalf("测试前提异常: 真实上限应低于旧硬编码阈值, MaxHP=%d MaxMP=%d", player.TotalStats.MaxHP, player.TotalStats.MaxMP)
+	}
+	wantMaxHP := player.TotalStats.MaxHP
+	wantMaxMP := player.TotalStats.MaxMP
+	wantMP := wantMaxMP - 100
+	if wantMP <= 50 || wantMP >= 500 {
+		t.Fatalf("测试初始法力前提异常: wantMP=%d wantMaxMP=%d", wantMP, wantMaxMP)
+	}
+	player.HP = wantMaxHP
+	player.MP = wantMP
+
+	session := app.NewGameSession(serverConn)
+	session.SetPlayerForTest(player)
+	session.SetStageForTest(app.StageInWorld)
+
+	// 触发试炼战斗并验证 1039 参战封包严禁篡改真实血蓝与上限
+	confirmPkt := protocol.NewPacket(protocol.OpNPCDialog)
+	confirmPkt.AddByte(4)
+	confirmPkt.AddInt(70001)
+	session.Dispatch(confirmPkt)
+	if !session.IsInBattle() {
+		t.Fatalf("确认挑战后应进入战斗")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	var selfCombatant *protocol.Packet
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for _, pkt := range received {
+			if pkt.OpCode == protocol.OpBattleUnit {
+				id, _ := pkt.GetInt(0)
+				if id == player.CharID {
+					selfCombatant = pkt
+					break
+				}
+			}
+		}
+		mu.Unlock()
+		if selfCombatant != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if selfCombatant == nil {
+		t.Fatalf("未收到玩家参战封包 OpBattleUnit")
+	}
+
+	gotBattleHP, _ := selfCombatant.GetInt(4)
+	gotBattleMP, _ := selfCombatant.GetInt(15)
+	gotBattleMaxHP, _ := selfCombatant.GetInt(16)
+	gotBattleMaxMP, _ := selfCombatant.GetInt(17)
+	if gotBattleHP != wantMaxHP || gotBattleMaxHP != wantMaxHP || gotBattleMP != wantMP || gotBattleMaxMP != wantMaxMP {
+		t.Fatalf("进战参战包血蓝遭篡改: got=(HP=%d/%d MP=%d/%d) want=(HP=%d/%d MP=%d/%d)",
+			gotBattleHP, gotBattleMaxHP, gotBattleMP, gotBattleMaxMP, wantMaxHP, wantMaxHP, wantMP, wantMaxMP)
+	}
+
+	// 一击清场赢下战斗，验证 1017 经验包不再误写槽位 14 怒气且战后 1017 血蓝怒气包与真实属性一致
+	player.TotalStats.MagAtk = 50000
+	tianHuo := config.GetSkillLogic("天火燎原")
+	if tianHuo == nil {
+		t.Fatalf("未找到昆仑技能 天火燎原")
+	}
+	mu.Lock()
+	afterEnterIdx := len(received)
+	mu.Unlock()
+
+	for round := int8(1); round <= 3 && session.IsInBattle(); round++ {
+		session.Dispatch(newBattleCmdPacket(round, 100, 4, 300, tianHuo.ClientID))
+		session.Dispatch(newBattleCmdPacket(round, 200, 1, 300, 0))
+		session.Dispatch(protocol.NewPacket(protocol.OpBattleControl).AddByte(2))
+	}
+	if session.IsInBattle() {
+		t.Fatalf("高攻技能清场后战斗应已结束")
+	}
+
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	postPkts := append([]*protocol.Packet(nil), received[afterEnterIdx:]...)
+	mu.Unlock()
+
+	var expSyncPkt, vitalsSyncPkt *protocol.Packet
+	for _, pkt := range postPkts {
+		if pkt.OpCode != protocol.OpPlayerWealth || len(pkt.Elements) < 5 {
+			continue
+		}
+		firstKey, _ := pkt.GetInt(3)
+		if firstKey == 45 {
+			expSyncPkt = pkt
+		} else if firstKey == 10 {
+			vitalsSyncPkt = pkt
+		}
+	}
+	if expSyncPkt == nil {
+		t.Fatalf("战斗胜利后缺少 1017 经验同步包")
+	}
+	expPairCount, _ := expSyncPkt.GetInt(2)
+	if expPairCount != 2 {
+		t.Fatalf("经验同步包键值对数量应为 2: got=%d", expPairCount)
+	}
+	for i := 0; i < int(expPairCount); i++ {
+		k, _ := expSyncPkt.GetInt(3 + i*2)
+		if k == 14 {
+			t.Fatalf("经验同步包不应携带字段 14 (怒气槽): %+v", expSyncPkt.Elements)
+		}
+	}
+
+	if vitalsSyncPkt == nil {
+		t.Fatalf("战斗结束后缺少 1017 血蓝怒气同步包")
+	}
+	vitalsPairs := make(map[int32]int32)
+	vitalsCount, _ := vitalsSyncPkt.GetInt(2)
+	for i := 0; i < int(vitalsCount); i++ {
+		k, _ := vitalsSyncPkt.GetInt(3 + i*2)
+		v, _ := vitalsSyncPkt.GetInt(4 + i*2)
+		vitalsPairs[k] = v
+	}
+	if vitalsPairs[10] != player.HP || vitalsPairs[11] != player.TotalStats.MaxHP ||
+		vitalsPairs[12] != player.MP || vitalsPairs[13] != player.TotalStats.MaxMP ||
+		vitalsPairs[14] != int32(player.SP) {
+		t.Fatalf("战后 1017 血蓝怒气包与面板真实数值不一致: got=%v want=(HP=%d/%d MP=%d/%d SP=%d)",
+			vitalsPairs, player.HP, player.TotalStats.MaxHP, player.MP, player.TotalStats.MaxMP, player.SP)
+	}
+
+	// 穿戴加蓝头盔后应立即下发更新后的 1017 MaxMP，与面板一致
+	mu.Lock()
+	beforeEquipIdx := len(received)
+	mu.Unlock()
+	session.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(helmet.InstanceID)))
+	time.Sleep(20 * time.Millisecond)
+
+	mu.Lock()
+	equipPkts := append([]*protocol.Packet(nil), received[beforeEquipIdx:]...)
+	mu.Unlock()
+	var equipVitals *protocol.Packet
+	for _, pkt := range equipPkts {
+		if pkt.OpCode == protocol.OpPlayerWealth && len(pkt.Elements) >= 13 {
+			if firstKey, _ := pkt.GetInt(3); firstKey == 10 {
+				equipVitals = pkt
+			}
+		}
+	}
+	if equipVitals == nil {
+		t.Fatalf("穿戴装备改变法力上限后未下发 1017 血蓝同步包")
+	}
+	if syncedMaxMP, _ := equipVitals.GetInt(10); syncedMaxMP != player.TotalStats.MaxMP || player.TotalStats.MaxMP <= wantMaxMP {
+		t.Fatalf("穿戴加蓝头盔后 1017 MaxMP 未同步提升: synced=%d real=%d before=%d", syncedMaxMP, player.TotalStats.MaxMP, wantMaxMP)
 	}
 
 	_ = serverConn.Close()

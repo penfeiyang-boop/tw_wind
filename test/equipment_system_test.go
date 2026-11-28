@@ -27,7 +27,7 @@ func TestEquipmentCSVLoadingAndRegistry(t *testing.T) {
 	if !ok {
 		t.Fatalf("未检索到入门武器 桃木剑 (1600090030)")
 	}
-	if sword.Name != "桃木剑" || sword.Slot != 13 || sword.PhysAtk != 42 || sword.PriceCrystal != 50 {
+	if sword.Name != "桃木剑" || sword.Slot != 13 || sword.PhysAtk != 45 || sword.MagAtk != 0 || sword.Hit != 6 || sword.RequiredSect != "蜀山派" {
 		t.Errorf("桃木剑属性解析异常: %+v", sword)
 	}
 
@@ -35,23 +35,23 @@ func TestEquipmentCSVLoadingAndRegistry(t *testing.T) {
 	if !ok {
 		t.Fatalf("未检索到入门衣服 轻皮甲 (200090000)")
 	}
-	if armor.Name != "轻皮甲" || armor.Slot != 3 || armor.PhysDef != 14 || armor.MaxHP != 55 {
+	if armor.Name != "轻皮甲" || armor.Slot != 3 || armor.PhysDef != 18 || armor.Dodge != 6 {
 		t.Errorf("轻皮甲属性解析异常: %+v", armor)
 	}
 
-	helmet, ok := config.GetEquipmentTemplate(10090001)
+	helmet, ok := config.GetEquipmentTemplate(13590000)
 	if !ok {
-		t.Fatalf("未检索到入门头部 皮盔 (10090001)")
+		t.Fatalf("未检索到 35 级入门物理头部 精钢战盔 (13590000)")
 	}
-	if helmet.Name != "皮盔" || helmet.Slot != 1 || helmet.MaxHP != 32 {
-		t.Errorf("皮盔槽位或气血解析异常: %+v", helmet)
+	if helmet.Name != "精钢战盔" || helmet.Slot != 1 || helmet.RequiredLevel != 35 || helmet.MaxDurability != 160 || helmet.PhysAtk != 21 || helmet.MaxHP != 44 || helmet.MaxMP != 126 {
+		t.Errorf("精钢战盔槽位或基础属性解析异常: %+v", helmet)
 	}
 
 	boots, ok := config.GetEquipmentTemplate(600090020)
 	if !ok {
 		t.Fatalf("未检索到入门鞋子 青布鞋 (600090020)")
 	}
-	if boots.Name != "青布鞋" || boots.Slot != 10 || boots.Speed != 8 {
+	if boots.Name != "青布鞋" || boots.Slot != 10 || boots.MagDef != 11 || boots.Speed != 1 {
 		t.Errorf("青布鞋速度解析异常: %+v", boots)
 	}
 
@@ -62,13 +62,13 @@ func TestEquipmentCSVLoadingAndRegistry(t *testing.T) {
 		level int16
 		slot  int8
 	}{
-		{1612550030, "无极镇妖", 125, 13},
-		{612550020, "踏雪无痕", 125, 10},
-		{1012550010, "死亡斗篷", 125, 7},
-		{112550011, "天行护肩", 125, 2},
-		{412550030, "幻彩玉带", 125, 4},
-		{22550001, "凤翅金翎", 125, 1},
-		{712550004, "女娲神臂", 125, 8},
+		{1612550039, "无极镇妖", 125, 13},
+		{612550029, "踏雪无痕", 125, 10},
+		{1012550019, "死亡斗篷", 125, 7},
+		{112550019, "天行护肩", 125, 2},
+		{412550039, "幻彩玉带", 125, 4},
+		{22550109, "凤翅金翎", 125, 1},
+		{712550009, "女娲神臂", 125, 8},
 		{1903953300, "曜崩之羽", 39, 17},
 		{1903953301, "罗象之羽", 39, 17},
 		{1903953302, "影彩之羽", 39, 17},
@@ -139,8 +139,11 @@ func TestEquipmentFormatDetailDescription(t *testing.T) {
 	if !strings.Contains(desc, "*9品质：*5仙品") {
 		t.Errorf("详情描述未包含仙品品质标记: %s", desc)
 	}
-	if !strings.Contains(desc, "*9属性：*3攻击 +42") {
+	if !strings.Contains(desc, "*9属性：*3攻击 +45") {
 		t.Errorf("详情描述未包含物理攻击加成: %s", desc)
+	}
+	if !strings.Contains(desc, "*9门派：*0蜀山派") {
+		t.Errorf("详情描述未包含门派限制: %s", desc)
 	}
 	if !strings.Contains(desc, "*9特效：*4珍宝") {
 		t.Errorf("详情描述未包含珍宝特效: %s", desc)
@@ -290,7 +293,7 @@ func TestOpCode1009EquipAndUnequipCycle(t *testing.T) {
 
 	basePower := player.CalculateCombatPower()
 	basePhysDef := player.TotalStats.PhysDef
-	baseHP := player.TotalStats.MaxHP
+	baseDodge := player.TotalStats.Dodge
 
 	equipReq := protocol.NewPacket(protocol.OpInventoryAction)
 	equipReq.AddShort(4)
@@ -325,11 +328,11 @@ func TestOpCode1009EquipAndUnequipCycle(t *testing.T) {
 	if newPower <= basePower {
 		t.Errorf("穿戴防具后战斗力未上升: 原战力=%d, 新战力=%d", basePower, newPower)
 	}
-	if player.TotalStats.PhysDef-basePhysDef < 14 {
+	if player.TotalStats.PhysDef-basePhysDef < 12 {
 		t.Errorf("物理防御未叠加加成: 原防=%d, 新防=%d", basePhysDef, player.TotalStats.PhysDef)
 	}
-	if player.TotalStats.MaxHP-baseHP < 55 {
-		t.Errorf("气血上限未叠加加成: 原血=%d, 新血=%d", baseHP, player.TotalStats.MaxHP)
+	if player.TotalStats.Dodge-baseDodge < 4 {
+		t.Errorf("闪避属性未叠加加成: 原闪避=%d, 新闪避=%d", baseDodge, player.TotalStats.Dodge)
 	}
 
 	unequipReq := protocol.NewPacket(protocol.OpInventoryAction)
@@ -467,7 +470,7 @@ func TestShopPurchaseSafeInstanceIDAndPutInBag(t *testing.T) {
 	c1, _ := net.Pipe()
 	defer c1.Close()
 
-	player := app.NewPlayer(c1, 5004, 0, 504, "仙晶大亨", 1, 1, 1001)
+	player := app.NewPlayer(c1, 5004, 0, 504, "仙晶大亨", 41, 1, 1001)
 	player.MapID = tw_map.ChanganMapID
 	player.X = 58
 	player.Y = 20
@@ -588,8 +591,8 @@ func TestEquipmentShopCrystalCurrencyAndBagSlotsAndPersistence(t *testing.T) {
 						t.Fatalf("OpCode 1508 SubCmd 1 Element[1] 必须为 TagByte (对应客户端 z.a:(I)B)，实际: %+v", pkt.Elements[1])
 					}
 					itemCount, _ := pkt.GetInteger(1)
-					if itemCount != 28 {
-						t.Fatalf("OpCode 1508 SubCmd 1 商品数量应为 28，实际: %d", itemCount)
+					if itemCount != 34 {
+						t.Fatalf("OpCode 1508 SubCmd 1 商品数量应为 34，实际: %d", itemCount)
 					}
 				}
 			}
@@ -822,6 +825,12 @@ func TestAll15EquipmentSlotsAndClientPrototypeIDMapping(t *testing.T) {
 	for _, g := range shopNPC.Shop.Goods {
 		if g.PriceCrystal != 50 || g.PriceSilver != 0 {
 			t.Fatalf("商品 %s (%d) 价格配置异常: PriceCrystal=%d, PriceSilver=%d", g.Name, g.PrototypeID, g.PriceCrystal, g.PriceSilver)
+		}
+		if g.Slot == 0 {
+			if !config.IsGemTemplateID(g.PrototypeID) {
+				t.Fatalf("非装备商品 %s (%d) 应为合法灵石模板", g.Name, g.PrototypeID)
+			}
+			continue
 		}
 		clientSlot := clientSlotFromPrototypeID(g.PrototypeID)
 		if clientSlot != g.Slot {
@@ -1746,6 +1755,739 @@ func TestForgeExquisiteAndImmortalWingProgressionAndNotice(t *testing.T) {
 			legacyExquisite.TemplateID, legacyExquisite.RequiredLevel, legacyExquisite.Quality)
 	}
 }
+
+// TestWeaponAppearanceBySectAndLevelTier 验证八大门派与四档等级区间武器外观（101000000..108030000）、仙品武器光效（slot 16 / 126000000..133000000）、骨骼槽位切换及战中保真同步
+func TestWeaponAppearanceBySectAndLevelTier(t *testing.T) {
+	app.ResetMultiplayerStateForTest()
+	defer app.ResetMultiplayerStateForTest()
+
+	allSects := []struct {
+		code   int8
+		name   string
+		base   int32
+		effect int32
+	}{
+		{app.SectWushuang, "无双", 101000000, 126000000},
+		{app.SectYingwu, "影舞", 102000000, 127000000},
+		{app.SectBiyun, "碧云", 103000000, 128000000},
+		{app.SectShushan, "蜀山", 104000000, 129000000},
+		{app.SectKunlun, "昆仑", 105000000, 130000000},
+		{app.SectPenglai, "蓬莱", 106000000, 131000000},
+		{app.SectXinghun, "星魂", 107000000, 132000000},
+		{app.SectTianxuan, "天玄", 108000000, 133000000},
+	}
+	levelTiers := []struct {
+		level  int16
+		offset int32
+	}{
+		{0, 0},
+		{1, 0},
+		{39, 0},
+		{40, 10000},
+		{50, 10000},
+		{59, 10000},
+		{60, 20000},
+		{70, 20000},
+		{79, 20000},
+		{80, 30000},
+		{100, 30000},
+		{120, 30000},
+		{125, 30000},
+	}
+
+	for _, sc := range allSects {
+		if gotStarter := app.StarterWeaponWorldImage(int(sc.code)); gotStarter != sc.base {
+			t.Fatalf("%s 新手武器贴图异常: got=%d want=%d", sc.name, gotStarter, sc.base)
+		}
+		for _, lt := range levelTiers {
+			gotClass, gotImg := app.ResolveWeaponAppearance(sc.code, lt.level)
+			wantImg := sc.base + lt.offset
+			if gotClass != sc.code || gotImg != wantImg {
+				t.Fatalf("%s Lv%d 武器外观映射异常: got=(class=%d img=%d) want=(class=%d img=%d)",
+					sc.name, lt.level, gotClass, gotImg, sc.code, wantImg)
+			}
+		}
+		for _, q := range []int8{config.QualityCommon, config.QualityGood, config.QualityFine, config.QualityExquisite} {
+			if gotEff := app.ResolveWeaponEffectAppearance(sc.code, q); gotEff != 0 {
+				t.Fatalf("%s 品质 %d 非仙品武器不应挂载光效: got=%d want=0", sc.name, q, gotEff)
+			}
+		}
+		if gotEff := app.ResolveWeaponEffectAppearance(sc.code, config.QualityImmortal); gotEff != sc.effect {
+			t.Fatalf("%s 仙品武器光效映射异常: got=%d want=%d", sc.name, gotEff, sc.effect)
+		}
+	}
+
+	sess, player, q, _ := newPipeChatSession(t, 9211, 5211, "枪影剑圣", tw_map.ChanganMapID)
+	player.SectCode = app.SectWushuang
+	player.SectID = 11
+	player.Level = 125
+
+	// 先穿戴 39 级羽翼保持飞行姿态，验证切换或卸下武器不会清除飞行姿态
+	wing, err := app.NewEquipmentItemFromTemplate(1903953301, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("创建测试羽翼失败: %v", err)
+	}
+	if _, err := player.AddBagItem(wing); err != nil {
+		t.Fatalf("添加羽翼至背包失败: %v", err)
+	}
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(wing.InstanceID)))
+	q.waitUntil(t, func(p *protocol.Packet) bool {
+		if p.OpCode != protocol.OpAppearance || len(p.Elements) < 6 {
+			return false
+		}
+		tag, _ := p.GetByte(4)
+		val, _ := p.GetInt(5)
+		return tag == 17 && val == 9010000
+	})
+
+	waitWeaponLayer := func(wantClass int8, wantImg, wantEffect int32, wantPosture int8) {
+		t.Helper()
+		q.waitUntil(t, func(p *protocol.Packet) bool {
+			if p.OpCode != protocol.OpAppearance || len(p.Elements) < 9 {
+				return false
+			}
+			cls, _ := p.GetByte(2)
+			partCount, _ := p.GetByte(3)
+			slot1, _ := p.GetByte(4)
+			img, _ := p.GetInt(5)
+			slot2, _ := p.GetByte(6)
+			eff, _ := p.GetInt(7)
+			pos, _ := p.GetByte(8)
+			return partCount == 2 && slot1 == 13 && slot2 == 16 &&
+				cls == wantClass && img == wantImg && eff == wantEffect && pos == wantPosture
+		})
+	}
+
+	// 蜀山派穿戴仙品桃木剑（1600090030），按剑后缀归属蜀山大类 4 并渲染 104000000 与仙品光效 129000000
+	player.SectCode = app.SectShushan
+	player.SectID = 41
+	woodSword, err := app.NewEquipmentItemFromTemplate(1600090030, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("创建桃木剑失败: %v", err)
+	}
+	_, _ = player.AddBagItem(woodSword)
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(woodSword.InstanceID)))
+	waitWeaponLayer(app.SectShushan, 104000000, 129000000, 2)
+
+	// 无双派替换为凡品 60 级离火枪（1606050003），应清除默认剑槽位 4（含光效）并挂载无双 101020000 且光效为 0，同时保留飞行姿态 2
+	player.SectCode = app.SectWushuang
+	player.SectID = 11
+	spear60, err := app.NewEquipmentItemFromTemplate(1606050003, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("创建离火枪失败: %v", err)
+	}
+	_, _ = player.AddBagItem(spear60)
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(spear60.InstanceID)))
+	waitWeaponLayer(app.SectShushan, 0, 0, 2)
+	waitWeaponLayer(app.SectWushuang, 101020000, 0, 2)
+
+	// 切换为仙品 120 级天玄烈炎指（1612050079），应挂载 108030000 与仙品光效 133000000
+	player.SectCode = app.SectTianxuan
+	player.SectID = 81
+	wand120Immortal, err := app.NewEquipmentItemFromTemplate(1612050079, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("创建仙品烈炎指失败: %v", err)
+	}
+	_, _ = player.AddBagItem(wand120Immortal)
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(wand120Immortal.InstanceID)))
+	waitWeaponLayer(app.SectWushuang, 0, 0, 2)
+	waitWeaponLayer(app.SectTianxuan, 108030000, 133000000, 2)
+
+	// 同门派降级替换为凡品天玄武器时，slot 16 必须显式清零以熄灭旧光效
+	wand120Common, err := app.NewEquipmentItemFromTemplate(1612050079, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("创建凡品烈炎指失败: %v", err)
+	}
+	_, _ = player.AddBagItem(wand120Common)
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(wand120Common.InstanceID)))
+	waitWeaponLayer(app.SectTianxuan, 108030000, 0, 2)
+
+	// 切回仙品烈炎指后进入单人战斗，验证战斗场景同样下发天玄 108030000 与光效 133000000（清空默认 4 号槽位）
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(wand120Immortal.InstanceID)))
+	waitWeaponLayer(app.SectTianxuan, 108030000, 133000000, 2)
+
+	trialNPC, ok := npc.GetNPC(70001)
+	if !ok || trialNPC == nil {
+		t.Fatalf("未找到试炼剑客 NPC 70001")
+	}
+	if !sess.StartTrialBattle(trialNPC) {
+		t.Fatalf("开启试炼战斗失败")
+	}
+	waitWeaponLayer(app.SectShushan, 0, 0, 0)
+	waitWeaponLayer(app.SectTianxuan, 108030000, 133000000, 0)
+
+	// 卸下仙品武器时显式清空 8 号槽位的武器与光效，并维持羽翼飞行姿态 2
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).
+		AddShort(6).AddInt(int32(wand120Immortal.InstanceID)).AddByte(int8(app.EquipSlotWeapon)).AddShort(1))
+	waitWeaponLayer(app.SectTianxuan, 0, 0, 2)
+}
+
+// TestArmorAppearanceByLevelTierAndGenderPreservingRaceFace 验证衣服、腰带、护腿、披风与手套五部位按男女模型与需求等级分档换装、头部/护肩/护腕/鞋子保持不变，以及大地图/同图广播/战中同步
+func TestArmorAppearanceByLevelTierAndGenderPreservingRaceFace(t *testing.T) {
+	app.ResetMultiplayerStateForTest()
+	defer app.ResetMultiplayerStateForTest()
+
+	// 验证头部、护肩、护腕、鞋子均不参与防具贴图覆盖，保留原生外观与种族脸型
+	nonVisualArmorSlots := []app.EquipSlot{
+		app.EquipSlotHelmet,
+		app.EquipSlotShoulder,
+		app.EquipSlotBracer,
+		app.EquipSlotShoes,
+	}
+	for _, slot := range nonVisualArmorSlots {
+		for _, spriteID := range []int32{100411, 200421} {
+			if got := app.ResolveArmorAppearance(slot, spriteID, 1, true, 120); got != 0 {
+				t.Fatalf("槽位 %d 模型 %d 不应产生换装贴图: got=%d", slot, spriteID, got)
+			}
+		}
+	}
+
+	unitCases := []struct {
+		slot     app.EquipSlot
+		spriteID int32
+		gender   int8
+		equipped bool
+		level    int16
+		want     int32
+	}{
+		// 衣服（slot 3）：从 00000 起步分男女 6 档 / 5 档
+		{app.EquipSlotArmor, 100411, 1, false, 0, 111000000},
+		{app.EquipSlotArmor, 100411, 1, true, 39, 111000000},
+		{app.EquipSlotArmor, 100411, 1, true, 40, 111010000},
+		{app.EquipSlotArmor, 100411, 1, true, 60, 111020000},
+		{app.EquipSlotArmor, 100411, 1, true, 80, 111030000},
+		{app.EquipSlotArmor, 100411, 1, true, 100, 111040000},
+		{app.EquipSlotArmor, 100411, 1, true, 110, 111050000},
+		{app.EquipSlotArmor, 100411, 1, true, 120, 111050000},
+		{app.EquipSlotArmor, 200421, 0, false, 0, 112000000},
+		{app.EquipSlotArmor, 200421, 0, true, 39, 112000000},
+		{app.EquipSlotArmor, 200421, 0, true, 40, 112010000},
+		{app.EquipSlotArmor, 200421, 0, true, 60, 112020000},
+		{app.EquipSlotArmor, 200421, 0, true, 80, 112030000},
+		{app.EquipSlotArmor, 200421, 0, true, 100, 112040000},
+		{app.EquipSlotArmor, 200421, 0, true, 120, 112040000},
+		// 护腿（slot 5）：从 00000 起步分男女 6 档 / 8 档
+		{app.EquipSlotPants, 100411, 1, false, 0, 113000000},
+		{app.EquipSlotPants, 100411, 1, true, 39, 113000000},
+		{app.EquipSlotPants, 100411, 1, true, 40, 113010000},
+		{app.EquipSlotPants, 100411, 1, true, 60, 113020000},
+		{app.EquipSlotPants, 100411, 1, true, 80, 113030000},
+		{app.EquipSlotPants, 100411, 1, true, 100, 113050000},
+		{app.EquipSlotPants, 100411, 1, true, 110, 113060000},
+		{app.EquipSlotPants, 100411, 1, true, 120, 113060000},
+		{app.EquipSlotPants, 200421, 0, false, 0, 114000000},
+		{app.EquipSlotPants, 200421, 0, true, 39, 114000000},
+		{app.EquipSlotPants, 200421, 0, true, 40, 114010000},
+		{app.EquipSlotPants, 200421, 0, true, 60, 114020000},
+		{app.EquipSlotPants, 200421, 0, true, 80, 114030000},
+		{app.EquipSlotPants, 200421, 0, true, 100, 114040000},
+		{app.EquipSlotPants, 200421, 0, true, 110, 114050000},
+		{app.EquipSlotPants, 200421, 0, true, 115, 114060000},
+		{app.EquipSlotPants, 200421, 0, true, 120, 114070000},
+		// 腰带（slot 4）：未穿 121000000，穿戴分 4 档 121020000..121050000
+		{app.EquipSlotBelt, 100411, 1, false, 0, 121000000},
+		{app.EquipSlotBelt, 100411, 1, true, 39, 121020000},
+		{app.EquipSlotBelt, 100411, 1, true, 40, 121030000},
+		{app.EquipSlotBelt, 100411, 1, true, 60, 121040000},
+		{app.EquipSlotBelt, 100411, 1, true, 80, 121050000},
+		{app.EquipSlotBelt, 100411, 1, true, 120, 121050000},
+		// 披风（slot 7）：未穿 0，穿戴分 4 档 122000000..122030000
+		{app.EquipSlotCloak, 100411, 1, false, 0, 0},
+		{app.EquipSlotCloak, 100411, 1, true, 39, 122000000},
+		{app.EquipSlotCloak, 100411, 1, true, 40, 122010000},
+		{app.EquipSlotCloak, 100411, 1, true, 60, 122020000},
+		{app.EquipSlotCloak, 100411, 1, true, 80, 122030000},
+		{app.EquipSlotCloak, 100411, 1, true, 120, 122030000},
+		// 手套（slot 9）：未穿男 120000000 / 女 120010000，穿戴分 5 档 120020000..120060000
+		{app.EquipSlotGloves, 100411, 1, false, 0, 120000000},
+		{app.EquipSlotGloves, 100411, 1, true, 39, 120020000},
+		{app.EquipSlotGloves, 100411, 1, true, 40, 120030000},
+		{app.EquipSlotGloves, 100411, 1, true, 60, 120040000},
+		{app.EquipSlotGloves, 100411, 1, true, 80, 120050000},
+		{app.EquipSlotGloves, 100411, 1, true, 100, 120060000},
+		{app.EquipSlotGloves, 100411, 1, true, 120, 120060000},
+		{app.EquipSlotGloves, 200421, 0, false, 0, 120010000},
+		{app.EquipSlotGloves, 200421, 0, true, 100, 120060000},
+	}
+	for _, tc := range unitCases {
+		got := app.ResolveArmorAppearance(tc.slot, tc.spriteID, tc.gender, tc.equipped, tc.level)
+		if got != tc.want {
+			t.Fatalf("防具映射异常(slot=%d sprite=%d eq=%v lv=%d): got=%d want=%d",
+				tc.slot, tc.spriteID, tc.equipped, tc.level, got, tc.want)
+		}
+	}
+
+	sess, player, q, _ := newPipeChatSession(t, 9221, 5221, "龙甲战神", tw_map.ChanganMapID)
+	player.Gender = 1
+	player.SpriteID = 100411
+	player.Level = 125
+
+	peerSess, peerPlayer, qPeer, _ := newPipeChatSession(t, 9222, 5222, "观战侠客", tw_map.ChanganMapID)
+	peerPlayer.Level = 125
+	sess.Dispatch(protocol.NewPacket(protocol.OpCameraAnchor).
+		AddInt(0).AddByte(0).AddByte(0).AddShort(0).AddShort(0).AddInt(0).AddByte(105))
+	peerSess.Dispatch(protocol.NewPacket(protocol.OpCameraAnchor).
+		AddInt(0).AddByte(0).AddByte(0).AddShort(0).AddShort(0).AddInt(0).AddByte(105))
+
+	// 先穿羽翼维持飞行姿态 2，校验后续换装与卸下均保留飞行姿态
+	wing, err := app.NewEquipmentItemFromTemplate(1903953301, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("创建羽翼失败: %v", err)
+	}
+	_, _ = player.AddBagItem(wing)
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(wing.InstanceID)))
+	q.waitUntil(t, func(p *protocol.Packet) bool {
+		if p.OpCode != protocol.OpAppearance || len(p.Elements) < 6 {
+			return false
+		}
+		tag, _ := p.GetByte(4)
+		val, _ := p.GetInt(5)
+		return tag == 17 && val == 9010000
+	})
+
+	extractArmorMap := func(p *protocol.Packet) (map[int8]int32, int8, bool) {
+		if p.OpCode != protocol.OpAppearance || len(p.Elements) < 15 {
+			return nil, 0, false
+		}
+		id, _ := p.GetInt(1)
+		partCount, _ := p.GetByte(3)
+		if id != player.CharID || partCount != 5 {
+			return nil, 0, false
+		}
+		m := make(map[int8]int32, 5)
+		for i := 0; i < 5; i++ {
+			slot, _ := p.GetByte(4 + i*2)
+			img, _ := p.GetInt(5 + i*2)
+			m[slot] = img
+		}
+		pos, _ := p.GetByte(14)
+		return m, pos, true
+	}
+
+	waitArmorVisual := func(queue *packetCaptureQueue, want map[int8]int32, wantPosture int8) {
+		t.Helper()
+		queue.waitUntil(t, func(p *protocol.Packet) bool {
+			m, pos, ok := extractArmorMap(p)
+			if !ok || pos != wantPosture {
+				return false
+			}
+			for slot, wantImg := range want {
+				if m[slot] != wantImg {
+					return false
+				}
+			}
+			return true
+		})
+	}
+
+	// 先等待穿戴羽翼触发的随行防具与武器默认槽位同步包排空，再校验穿戴头盔/护肩/鞋子不发外观覆盖包
+	waitArmorVisual(q, map[int8]int32{3: 111000000, 4: 121000000, 5: 113000000, 7: 0, 9: 120000000}, 2)
+	q.waitUntil(t, func(p *protocol.Packet) bool {
+		if p.OpCode != protocol.OpAppearance || len(p.Elements) < 9 {
+			return false
+		}
+		slot1, _ := p.GetByte(4)
+		pos, _ := p.GetByte(8)
+		return slot1 == 13 && pos == 2
+	})
+
+	// 穿戴头部玄铁盔、护肩与鞋子时不得发送防具外观覆盖包
+	for _, tid := range []int32{16550003, 106050013, 606050023} {
+		it, err := app.NewEquipmentItemFromTemplate(tid, config.QualityCommon)
+		if err != nil {
+			t.Fatalf("创建防具 %d 失败: %v", tid, err)
+		}
+		_, _ = player.AddBagItem(it)
+		sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(it.InstanceID)))
+	}
+	q.assertNoPacketWithin(t, 80*time.Millisecond, func(pkt *protocol.Packet) bool {
+		return pkt.OpCode == protocol.OpAppearance
+	})
+
+	// 穿戴 60 级衣服、腰带、护腿、披风、65 级物理手套并验证五部位同步与同图广播
+	equipSet := func(tplIDs []int32) []*app.Item {
+		out := make([]*app.Item, 0, len(tplIDs))
+		for _, tid := range tplIDs {
+			it, err := app.NewEquipmentItemFromTemplate(tid, config.QualityImmortal)
+			if err != nil {
+				t.Fatalf("创建防具 %d 失败: %v", tid, err)
+			}
+			if _, err := player.AddBagItem(it); err != nil {
+				t.Fatalf("添加防具 %d 至背包失败: %v", tid, err)
+			}
+			sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(it.InstanceID)))
+			out = append(out, it)
+		}
+		return out
+	}
+
+	equipSet([]int32{206050003, 406050033, 506050013, 1006050013, 306550033})
+	wantLv60 := map[int8]int32{
+		3: 111020000,
+		4: 121040000,
+		5: 113020000,
+		7: 122020000,
+		9: 120040000,
+	}
+	waitArmorVisual(q, wantLv60, 2)
+	waitArmorVisual(qPeer, wantLv60, 2)
+
+	// 换穿 120 级高阶衣服、腰带、护腿、披风、物理手套，验证全部升档且同图玩家同步刷新
+	items120 := equipSet([]int32{212050009, 412050039, 512050019, 1012050019, 312050039})
+	wantLv120 := map[int8]int32{
+		3: 111050000,
+		4: 121050000,
+		5: 113060000,
+		7: 122030000,
+		9: 120060000,
+	}
+	waitArmorVisual(q, wantLv120, 2)
+	waitArmorVisual(qPeer, wantLv120, 2)
+
+	// 进入试炼战斗后，战斗角色同步下发 120 级五部位防具外观
+	trialNPC, ok := npc.GetNPC(70001)
+	if !ok || trialNPC == nil {
+		t.Fatalf("未找到试炼剑客 NPC 70001")
+	}
+	if !sess.StartTrialBattle(trialNPC) {
+		t.Fatalf("开启试炼战斗失败")
+	}
+	waitArmorVisual(q, wantLv120, 0)
+
+	// 逐件卸下 120 级防具，披风恢复 0，其余部位恢复男性初始底图并保持飞行姿态 2
+	for _, it := range items120 {
+		sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).
+			AddShort(6).AddInt(int32(it.InstanceID)).AddByte(int8(it.Slot)).AddShort(1))
+	}
+	wantBase := map[int8]int32{
+		3: 111000000,
+		4: 121000000,
+		5: 113000000,
+		7: 0,
+		9: 120000000,
+	}
+	waitArmorVisual(q, wantBase, 2)
+	waitArmorVisual(qPeer, wantBase, 2)
+}
+
+func iconSheetForTemplate(slot int8, n3 int32) int32 {
+	switch slot {
+	case 1, 2, 4, 11:
+		return 5001600 + n3
+	case 3, 7:
+		return 5011600 + n3
+	case 5, 8, 9, 10:
+		return 5021600 + n3
+	case 6, 12:
+		return 5031600 + n3
+	case 13, 17:
+		return 5041600 + n3
+	default:
+		return 0
+	}
+}
+
+func expectedFrame10(level int16) int32 {
+	if level <= 30 {
+		return 0
+	}
+	if level >= 120 {
+		return 9
+	}
+	if level == 100 || level == 105 {
+		return 7
+	}
+	if level == 110 || level == 115 {
+		return 8
+	}
+	return int32((level / 10) - 3)
+}
+
+func expectedFrame35(level int16) int32 {
+	if level >= 120 {
+		return 9
+	}
+	return int32((level - 35) / 10)
+}
+
+// TestEquipmentIconSheetFrameAndMinLevelRules 验证全部装备图集编号、35级起步与10级递进帧号映射以及八派武器图集归属
+func TestEquipmentIconSheetFrameAndMinLevelRules(t *testing.T) {
+	templates := config.GetAllEquipmentTemplates()
+	if len(templates) < 400 {
+		t.Fatalf("全量装备模板数量过少: %d", len(templates))
+	}
+
+	petSheets := map[int32]bool{
+		5011602: true, 5011603: true, 5031602: true, 5041608: true, 5041609: true,
+	}
+	sectToSheetOffset := map[string]int32{
+		"无双城": 0, "影舞门": 1, "碧云宫": 2, "蜀山派": 3,
+		"昆仑派": 4, "蓬莱派": 5, "星魂殿": 6, "天玄宗": 7,
+	}
+
+	for _, tpl := range templates {
+		if tpl == nil || tpl.Slot == 15 || tpl.Slot == 17 {
+			continue
+		}
+		n3 := (tpl.TemplateID % 100) / 10
+		n4 := tpl.TemplateID % 10
+		sheet := iconSheetForTemplate(tpl.Slot, n3)
+		if petSheets[sheet] {
+			t.Fatalf("普通装备 %d (%s) 误用宠物图集 %d", tpl.TemplateID, tpl.Name, sheet)
+		}
+
+		switch tpl.Slot {
+		case 1:
+			if tpl.RequiredLevel < 35 {
+				t.Fatalf("头部装备 %d (%s) 不应低于 35 级: got=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel)
+			}
+			if sheet != 5001600 || n4 != expectedFrame35(tpl.RequiredLevel) {
+				t.Fatalf("头部 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d wantFrame=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4, expectedFrame35(tpl.RequiredLevel))
+			}
+		case 8:
+			if tpl.RequiredLevel < 35 {
+				t.Fatalf("护腕装备 %d (%s) 不应低于 35 级: got=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel)
+			}
+			if sheet != 5021600 || n4 != expectedFrame35(tpl.RequiredLevel) {
+				t.Fatalf("护腕 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 9:
+			if tpl.RequiredLevel < 35 {
+				t.Fatalf("手套装备 %d (%s) 不应低于 35 级: got=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel)
+			}
+			if sheet != 5021603 || n4 != expectedFrame35(tpl.RequiredLevel) {
+				t.Fatalf("手套 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 2:
+			if sheet != 5001601 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("护肩 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 3:
+			if sheet != 5011600 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("衣服 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 4:
+			if sheet != 5001603 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("腰带 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 5:
+			if sheet != 5021601 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("护腿 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 6:
+			wantSheet := int32(5031600)
+			if config.ParseSectCode(tpl.RequiredSect) == config.SectGroupMagic {
+				wantSheet = 5031603
+			}
+			if sheet != wantSheet || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("项链 %d (%s Lv%d) 图标映射错误: sheet=%d want=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, wantSheet, n4)
+			}
+		case 7:
+			if sheet != 5011601 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("披风 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 10:
+			if sheet != 5021602 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("鞋子 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 11:
+			if sheet != 5001602 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("戒指 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 12:
+			if sheet != 5031601 || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("饰品 %d (%s Lv%d) 图标映射错误: sheet=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, sheet, n4)
+			}
+		case 13:
+			wantOffset, ok := sectToSheetOffset[tpl.RequiredSect]
+			if !ok {
+				t.Fatalf("武器 %d (%s) 必须限定单个门派，不能设为 %q", tpl.TemplateID, tpl.Name, tpl.RequiredSect)
+			}
+			if sheet != 5041600+wantOffset || n4 != expectedFrame10(tpl.RequiredLevel) {
+				t.Fatalf("武器 %d (%s Lv%d %s) 图标映射错误: sheet=%d want=%d n4=%d", tpl.TemplateID, tpl.Name, tpl.RequiredLevel, tpl.RequiredSect, sheet, 5041600+wantOffset, n4)
+			}
+		}
+	}
+}
+
+// TestEquipmentSectAndClassGroupRestrictions 验证八派武器独占与头盔/护腕/手套/项链/戒指/饰品物理法术职业隔离及同线升阶
+func TestEquipmentSectAndClassGroupRestrictions(t *testing.T) {
+	c1, _ := net.Pipe()
+	defer c1.Close()
+
+	// 创建 125 级蜀山派（物理）与 125 级昆仑派（法术）角色
+	physPlayer := app.NewPlayer(c1, 9301, 0, 9301, "蜀山剑尊", 41, 1, 100411)
+	physPlayer.Level = 125
+	magPlayer := app.NewPlayer(c1, 9302, 0, 9302, "昆仑法尊", 51, 1, 100511)
+	magPlayer.Level = 125
+
+	// 八派入门武器他派禁止穿戴（含 1 级桃木剑仅蜀山可穿）
+	taomujian, err := app.NewEquipmentItemFromTemplate(1600090030, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("实例化桃木剑失败: %v", err)
+	}
+	_, _ = magPlayer.AddBagItem(taomujian)
+	if _, _, err := magPlayer.EquipItemFromBag(taomujian.InstanceID); err == nil {
+		t.Fatalf("昆仑派角色穿戴蜀山派桃木剑应被拒绝")
+	}
+
+	hongying, err := app.NewEquipmentItemFromTemplate(1600090000, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("实例化红缨枪失败: %v", err)
+	}
+	_, _ = physPlayer.AddBagItem(hongying)
+	if _, _, err := physPlayer.EquipItemFromBag(hongying.InstanceID); err == nil {
+		t.Fatalf("蜀山派角色穿戴无双城红缨枪应被拒绝")
+	}
+
+	// 六类职业分流装备（头部、护腕、手套、项链、戒指、饰品）互穿拦截
+	magGearIDs := []int32{13550100, 703550100, 303550130, 800150130, 900150120, 1500150110}
+	for _, tid := range magGearIDs {
+		it, err := app.NewEquipmentItemFromTemplate(tid, config.QualityCommon)
+		if err != nil {
+			t.Fatalf("构建法系装备 %d 失败: %v", tid, err)
+		}
+		_, _ = physPlayer.AddBagItem(it)
+		if _, _, err := physPlayer.EquipItemFromBag(it.InstanceID); err == nil {
+			t.Fatalf("物理职业蜀山派穿戴法术装备 %d (%s) 应被拒绝", tid, it.Name)
+		}
+		_, _ = magPlayer.AddBagItem(it)
+		if _, _, err := magPlayer.EquipItemFromBag(it.InstanceID); err != nil {
+			t.Fatalf("法术职业昆仑派穿戴法术装备 %d (%s) 失败: %v", tid, it.Name, err)
+		}
+	}
+
+	physGearIDs := []int32{13550000, 703550000, 303550030, 800150000, 900150020, 1500150010}
+	for _, tid := range physGearIDs {
+		it, err := app.NewEquipmentItemFromTemplate(tid, config.QualityCommon)
+		if err != nil {
+			t.Fatalf("构建物理装备 %d 失败: %v", tid, err)
+		}
+		_, _ = magPlayer.AddBagItem(it)
+		if _, _, err := magPlayer.EquipItemFromBag(it.InstanceID); err == nil {
+			t.Fatalf("法术职业昆仑派穿戴物理装备 %d (%s) 应被拒绝", tid, it.Name)
+		}
+		_, _ = physPlayer.AddBagItem(it)
+		if _, _, err := physPlayer.EquipItemFromBag(it.InstanceID); err != nil {
+			t.Fatalf("物理职业蜀山派穿戴物理装备 %d (%s) 失败: %v", tid, it.Name, err)
+		}
+	}
+
+	// 验证详情面板展示门派名称与同线升阶
+	helmetTpl, _ := config.GetEquipmentTemplate(22550109)
+	detail := helmetTpl.FormatDetailDescriptionForItem(config.QualityGood, 0, helmetTpl.MaxDurability)
+	if !strings.Contains(detail, "*9门派：*0昆仑派 蓬莱派 星魂殿 天玄宗") {
+		t.Fatalf("法系头盔详情未展示四大法术门派: %s", detail)
+	}
+	lv35MagHelmet, _ := app.NewEquipmentItemFromTemplate(13550100, config.QualityCommon)
+	_, _ = magPlayer.AddBagItem(lv35MagHelmet)
+	upgraded, _, newLvl, err := magPlayer.UpgradeItemLevelTier(lv35MagHelmet.InstanceID)
+	if err != nil || newLvl != 45 || upgraded.RequiredSect != config.SectGroupMagic {
+		t.Fatalf("法系头盔升阶结果异常: upgraded=%+v lvl=%d err=%v", upgraded, newLvl, err)
+	}
+}
+
+// TestEquipmentAuthenticSlotStatsAndWingAttributes 验证全部位属性纯正性、关键等级截图数值对齐以及羽翼物理/法术/冰属性
+func TestEquipmentAuthenticSlotStatsAndWingAttributes(t *testing.T) {
+	statAnchors := []struct {
+		tid     int32
+		quality int8
+		want    config.EquipmentComputedStats
+	}{
+		{22550109, config.QualityGood, config.EquipmentComputedStats{MagAtk: 75, MaxHP: 153, MaxMP: 465}},
+		{112550019, config.QualityGood, config.EquipmentComputedStats{MaxHP: 764, Hit: 155}},
+		{212550009, config.QualityGood, config.EquipmentComputedStats{PhysDef: 435, Dodge: 140}},
+		{412550039, config.QualityGood, config.EquipmentComputedStats{MaxHP: 574, Speed: 12}},
+		{512550019, config.QualityGood, config.EquipmentComputedStats{PhysDef: 375, Speed: 16}},
+		{612550029, config.QualityGood, config.EquipmentComputedStats{MagDef: 274, Speed: 19}},
+		{707550104, config.QualityImmortal, config.EquipmentComputedStats{MagAtk: 51, PhysDef: 109, Dodge: 81}},
+		{712550109, config.QualityGood, config.EquipmentComputedStats{MagAtk: 88, PhysDef: 187, Dodge: 140}},
+		{312550139, config.QualityGood, config.EquipmentComputedStats{MagAtk: 126, PhysDef: 249, Hit: 155}},
+		{812550009, config.QualityGood, config.EquipmentComputedStats{PhysAtk: 63, MaxHP: 382, Hit: 213}},
+		{907050124, config.QualityImmortal, config.EquipmentComputedStats{MagAtk: 45, MagDef: 225, MaxMP: 202}},
+		{912550129, config.QualityImmortal, config.EquipmentComputedStats{MagAtk: 84, MagDef: 419, MaxMP: 376}},
+		{1507050114, config.QualityImmortal, config.EquipmentComputedStats{MagAtk: 64, MagDef: 364}},
+		{1012550019, config.QualityGood, config.EquipmentComputedStats{MagDef: 162, MaxMP: 186, Dodge: 186}},
+		{1903953300, config.QualityImmortal, config.EquipmentComputedStats{MagAtk: 100, MagDef: 175}},
+		{1903953301, config.QualityImmortal, config.EquipmentComputedStats{PhysAtk: 100, MagDef: 175}},
+		{1903953302, config.QualityImmortal, config.EquipmentComputedStats{PhysDef: 100, MaxHP: 750}},
+	}
+	for _, tc := range statAnchors {
+		tpl, ok := config.GetEquipmentTemplate(tc.tid)
+		if !ok || tpl == nil {
+			t.Fatalf("未找到锚点装备模板 %d", tc.tid)
+		}
+		got := tpl.ComputeStats(tc.quality, 0)
+		if got != tc.want {
+			t.Fatalf("装备 %d (%s Q%d) 属性与原版截图不符: got=%+v want=%+v", tc.tid, tpl.Name, tc.quality, got, tc.want)
+		}
+	}
+
+	// 验证物理羽翼与法术羽翼数值全等级段完全对称（仅攻击与法攻互换），且三款羽翼均不加速度
+	wingLevels := []int32{39, 59, 79, 100, 110, 120}
+	for _, lv := range wingLevels {
+		magTpl, _ := config.GetEquipmentTemplate(1900053300 + lv*100000)
+		physTpl, _ := config.GetEquipmentTemplate(1900053301 + lv*100000)
+		iceTail := int32(2)
+		if lv >= 100 {
+			iceTail = 4
+		}
+		iceTpl, _ := config.GetEquipmentTemplate(1900053300 + lv*100000 + iceTail)
+		if magTpl == nil || physTpl == nil || iceTpl == nil {
+			t.Fatalf("缺少 %d 级羽翼模板", lv)
+		}
+		if magTpl.Speed != 0 || physTpl.Speed != 0 || iceTpl.Speed != 0 {
+			t.Fatalf("%d 级羽翼不应附带速度属性", lv)
+		}
+		if physTpl.PhysAtk != magTpl.MagAtk || physTpl.MagDef != magTpl.MagDef || physTpl.MagAtk != 0 || magTpl.PhysAtk != 0 {
+			t.Fatalf("%d 级物理羽翼与法术羽翼属性未保持对称一致: phys=%+v mag=%+v", lv, physTpl, magTpl)
+		}
+		if iceTpl.PhysDef == 0 || iceTpl.MaxHP == 0 || iceTpl.PhysAtk != 0 || iceTpl.MagAtk != 0 {
+			t.Fatalf("%d 级冰系羽翼必须仅包含防御与气血: ice=%+v", lv, iceTpl)
+		}
+	}
+
+	// 验证头盔、护腕、手套、衣服、腰带、戒指全等级段单调递增，且 120 级相对 125 级终局占比符合 0.92~0.95 规律
+	chainChecks := []struct {
+		startID int32
+		lv120ID int32
+		lv125ID int32
+		primary func(*config.EquipmentTemplate) int32
+	}{
+		{13550100, 22050109, 22550109, func(t *config.EquipmentTemplate) int32 { return t.MaxMP }},
+		{703550100, 712050109, 712550109, func(t *config.EquipmentTemplate) int32 { return t.PhysDef }},
+		{303550130, 312050139, 312550139, func(t *config.EquipmentTemplate) int32 { return t.PhysDef }},
+		{200150000, 212050009, 212550009, func(t *config.EquipmentTemplate) int32 { return t.PhysDef }},
+		{400150030, 412050039, 412550039, func(t *config.EquipmentTemplate) int32 { return t.MaxHP }},
+		{900150120, 912050129, 912550129, func(t *config.EquipmentTemplate) int32 { return t.MagDef }},
+	}
+	for _, cc := range chainChecks {
+		cur, ok := config.GetEquipmentTemplate(cc.startID)
+		if !ok || cur == nil {
+			t.Fatalf("缺少成长链起点模板 %d", cc.startID)
+		}
+		prevVal := cc.primary(cur)
+		for cur.NextTemplateID != 0 {
+			nxt, ok := config.GetEquipmentTemplate(cur.NextTemplateID)
+			if !ok || nxt == nil {
+				t.Fatalf("成长链中断: %d -> %d", cur.TemplateID, cur.NextTemplateID)
+			}
+			val := cc.primary(nxt)
+			if val < prevVal {
+				t.Fatalf("成长属性未保持单调不降: %d(%d) -> %d(%d)", cur.TemplateID, prevVal, nxt.TemplateID, val)
+			}
+			prevVal = val
+			cur = nxt
+		}
+		t120, _ := config.GetEquipmentTemplate(cc.lv120ID)
+		t125, _ := config.GetEquipmentTemplate(cc.lv125ID)
+		ratio := float64(cc.primary(t120)) / float64(cc.primary(t125))
+		if ratio < 0.92 || ratio > 0.95 {
+			t.Fatalf("%d/%d 的 120->125 比例偏移 [0.92,0.95]: got=%.4f", cc.lv120ID, cc.lv125ID, ratio)
+		}
+	}
+}
+
 
 
 

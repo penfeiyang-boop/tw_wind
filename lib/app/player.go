@@ -437,6 +437,7 @@ type Item struct {
 	Qualifications []config.QualificationEntry // 鉴定生成的各属性百分比资质词条
 	BonusPoints    StatPoints     // 装备附带的基础五维属性加成（力量、防御、体力、智力、敏捷）
 	Stats          CombatStats    // 附加攻防数值
+	SocketCount    int8           // 已开启的装备凹槽数量（0 至 6）
 	InlaidGems     []InlaidGem    // 装备镶嵌的宝石或魔精列表
 	AppraisalStats CombatStats    // 鉴定或洗炼生成的附加战斗攻防词条
 	AppraisalBonus StatPoints     // 鉴定或洗炼生成的附加五维属性（力量、敏捷等绿字）
@@ -1768,8 +1769,8 @@ func (p *Player) ValidateEquipRequirements(item *Item) error {
 	if item.RequiredLevel > 0 && int16(p.Level) < item.RequiredLevel {
 		return fmt.Errorf("等级不足！穿戴【%s】需要 %d 级（当前 %d 级）", item.Name, item.RequiredLevel, p.Level)
 	}
-	if item.RequiredSect > 0 && p.SectCode > 0 && item.RequiredSect != p.SectCode {
-		return fmt.Errorf("门派不符！穿戴【%s】限%s弟子", item.Name, config.SectDisplayName(item.RequiredSect))
+	if item.RequiredSect > 0 && p.SectCode > 0 && !config.CanSectEquip(item.RequiredSect, p.SectCode) {
+		return fmt.Errorf("门派不符！穿戴【%s】限%s使用", item.Name, config.SectDisplayName(item.RequiredSect))
 	}
 	return nil
 }
@@ -1993,6 +1994,364 @@ func (p *Player) AppraiseBagItem(instanceID int64) (*Item, []config.Qualificatio
 	return item, quals, nil
 }
 
+func gemStatDisplayFromBonus(bonus CombatStats) (string, int32) {
+	switch {
+	case bonus.Speed != 0:
+		return "速度", int32(bonus.Speed)
+	case bonus.PhysAtk != 0:
+		return "攻击", bonus.PhysAtk
+	case bonus.MagAtk != 0:
+		return "法攻", bonus.MagAtk
+	case bonus.MaxHP != 0:
+		return "生命", bonus.MaxHP
+	case bonus.PhysDef != 0:
+		return "物防", bonus.PhysDef
+	case bonus.MagDef != 0:
+		return "法防", bonus.MagDef
+	case bonus.MaxMP != 0:
+		return "法力", bonus.MaxMP
+	default:
+		return "", 0
+	}
+}
+
+func gemBonusFromTemplate(tpl *config.GemTemplate) CombatStats {
+	if tpl == nil {
+		return CombatStats{}
+	}
+	switch tpl.StatKey {
+	case "speed":
+		return CombatStats{Speed: int16(tpl.Value)}
+	case "phys_atk":
+		return CombatStats{PhysAtk: tpl.Value}
+	case "mag_atk":
+		return CombatStats{MagAtk: tpl.Value}
+	case "max_hp":
+		return CombatStats{MaxHP: tpl.Value}
+	default:
+		return CombatStats{}
+	}
+}
+
+// normalizeItemLegacyGems 将旧版灵石模板编号统一迁移至原生客户端兼容的标准编号
+func normalizeItemLegacyGems(item *Item) {
+	if item == nil {
+		return
+	}
+	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		item.TemplateID = config.NormalizeGemTemplateID(item.TemplateID)
+		return
+	}
+	for i := range item.InlaidGems {
+		item.InlaidGems[i].GemID = config.NormalizeGemTemplateID(item.InlaidGems[i].GemID)
+	}
+}
+
+// FindEquipmentByInstanceID 按物品流水号在已穿戴装备栏与随身背包中检索装备实体
+func (p *Player) FindEquipmentByInstanceID(instanceID int64) (*Item, bool, int16, bool) {
+	if p == nil || instanceID == 0 {
+		return nil, false, 0, false
+	}
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		for slot, it := range p.Equipment.Slots {
+			if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID)) && (it.Type == ItemTypeEquip || it.Slot != EquipSlotNone) {
+				p.Equipment.mu.RUnlock()
+				return it, true, slot, true
+			}
+		}
+		p.Equipment.mu.RUnlock()
+	}
+	if p.Bag != nil {
+		p.Bag.mu.RLock()
+		for slot, it := range p.Bag.Slots {
+			if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID)) && (it.Type == ItemTypeEquip || it.Slot != EquipSlotNone) {
+				p.Bag.mu.RUnlock()
+				return it, false, slot, true
+			}
+		}
+		p.Bag.mu.RUnlock()
+	}
+	return nil, false, 0, false
+}
+
+// BuildSocketEntries 整理装备当前已开启的凹槽与镶嵌灵石展示条目，供详情格式化使用
+func (item *Item) BuildSocketEntries() []config.SocketEntry {
+	if item == nil {
+		return nil
+	}
+	count := item.SocketCount
+	for _, gem := range item.InlaidGems {
+		if gem.SlotIndex > count {
+			count = gem.SlotIndex
+		}
+	}
+	if int8(len(item.InlaidGems)) > count {
+		count = int8(len(item.InlaidGems))
+	}
+	if count <= 0 {
+		return nil
+	}
+	if count > config.MaxEquipmentSockets {
+		count = config.MaxEquipmentSockets
+	}
+
+	entries := make([]config.SocketEntry, 0, len(item.InlaidGems))
+	used := make(map[int8]bool, len(item.InlaidGems))
+	for _, gem := range item.InlaidGems {
+		slotIdx := gem.SlotIndex
+		if slotIdx <= 0 || slotIdx > count || used[slotIdx] {
+			slotIdx = 0
+			for cand := int8(1); cand <= count; cand++ {
+				if !used[cand] {
+					slotIdx = cand
+					break
+				}
+			}
+		}
+		if slotIdx <= 0 {
+			continue
+		}
+		used[slotIdx] = true
+
+		gemName := gem.Name
+		statName, val := gemStatDisplayFromBonus(gem.Bonus)
+		if tpl, ok := config.GetGemTemplate(gem.GemID); ok && tpl != nil {
+			if gemName == "" {
+				gemName = tpl.Name
+			}
+			statName = tpl.StatName
+			val = tpl.Value
+		}
+		entries = append(entries, config.SocketEntry{
+			SlotIndex: slotIdx,
+			GemID:     gem.GemID,
+			GemName:   gemName,
+			StatName:  statName,
+			Value:     val,
+		})
+	}
+	return entries
+}
+
+// OpenBagItemSocket 为随身背包中指定装备开启一个新凹槽，单件装备最多支持 6 个凹槽
+func (p *Player) OpenBagItemSocket(instanceID int64) (*Item, int8, error) {
+	if p == nil {
+		return nil, 0, fmt.Errorf("角色未就绪")
+	}
+	if _, _, inEquip := p.FindEquippedItem(instanceID); inEquip {
+		return nil, 0, fmt.Errorf("仅限随身背包中的装备可开启凹槽，请先卸下至背包")
+	}
+	item, _, ok := p.FindBagItem(instanceID)
+	if !ok || item == nil {
+		return nil, 0, fmt.Errorf("未在背包中找到该装备，请重新放入")
+	}
+	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		return nil, 0, fmt.Errorf("该物品不是可开凹槽的装备")
+	}
+
+	item.SyncMetaFromTemplate()
+	if item.SocketCount >= config.MaxEquipmentSockets {
+		return nil, item.SocketCount, fmt.Errorf("【%s】已开启全部 %d 个凹槽", item.Name, config.MaxEquipmentSockets)
+	}
+
+	item.SocketCount++
+	item.CalculateScore()
+	return item, item.SocketCount, nil
+}
+
+// InlayBagGem 将背包中的灵石镶嵌到指定背包装备的首个空闲凹槽中，并按需扣减或清理消耗完的灵石堆叠
+func (p *Player) InlayBagGem(equipInstanceID int64, gemInstanceID int64) (equip *Item, slotIndex int8, gemTpl *config.GemTemplate, gemRemoved bool, removedGemID int64, err error) {
+	if p == nil || p.Bag == nil {
+		return nil, 0, nil, false, 0, fmt.Errorf("角色背包系统未就绪")
+	}
+	if _, _, inEquip := p.FindEquippedItem(equipInstanceID); inEquip {
+		return nil, 0, nil, false, 0, fmt.Errorf("仅限随身背包中的装备可镶嵌灵石，请先卸下至背包")
+	}
+	equip, _, ok := p.FindBagItem(equipInstanceID)
+	if !ok || equip == nil {
+		return nil, 0, nil, false, 0, fmt.Errorf("未在背包中找到该装备，请重新放入")
+	}
+	if equip.Type != ItemTypeEquip && equip.Slot == EquipSlotNone {
+		return nil, 0, nil, false, 0, fmt.Errorf("该物品不是可镶嵌的装备")
+	}
+	slotIndex, gemTpl, gemRemoved, removedGemID, err = p.inlayGemOnItem(equip, gemInstanceID, 0)
+	return equip, slotIndex, gemTpl, gemRemoved, removedGemID, err
+}
+
+// InlayGemToSlot 将背包中的灵石镶嵌至已穿戴或背包内装备的指定凹槽（targetSlot<=0 时自动选用首个空闲凹槽）
+func (p *Player) InlayGemToSlot(equipInstanceID int64, gemInstanceID int64, targetSlot int8) (equip *Item, isEquipped bool, slotIndex int8, gemTpl *config.GemTemplate, gemRemoved bool, removedGemID int64, err error) {
+	if p == nil || p.Bag == nil {
+		return nil, false, 0, nil, false, 0, fmt.Errorf("角色背包系统未就绪")
+	}
+	var found bool
+	equip, isEquipped, _, found = p.FindEquipmentByInstanceID(equipInstanceID)
+	if !found || equip == nil {
+		return nil, false, 0, nil, false, 0, fmt.Errorf("未找到可镶嵌的装备")
+	}
+	slotIndex, gemTpl, gemRemoved, removedGemID, err = p.inlayGemOnItem(equip, gemInstanceID, targetSlot)
+	return equip, isEquipped, slotIndex, gemTpl, gemRemoved, removedGemID, err
+}
+
+func (p *Player) inlayGemOnItem(equip *Item, gemInstanceID int64, targetSlot int8) (slotIndex int8, gemTpl *config.GemTemplate, gemRemoved bool, removedGemID int64, err error) {
+	equip.SyncMetaFromTemplate()
+	normalizeItemLegacyGems(equip)
+	if equip.SocketCount <= 0 {
+		return 0, nil, false, 0, fmt.Errorf("【%s】尚未开启凹槽，请先开启凹槽", equip.Name)
+	}
+
+	maxSlot := equip.SocketCount
+	if maxSlot > config.MaxEquipmentSockets {
+		maxSlot = config.MaxEquipmentSockets
+	}
+
+	occupied := make(map[int8]bool, len(equip.InlaidGems))
+	for _, g := range equip.InlaidGems {
+		sIdx := g.SlotIndex
+		if sIdx <= 0 || sIdx > maxSlot || occupied[sIdx] {
+			for cand := int8(1); cand <= maxSlot; cand++ {
+				if !occupied[cand] {
+					sIdx = cand
+					break
+				}
+			}
+		}
+		if sIdx > 0 {
+			occupied[sIdx] = true
+		}
+	}
+
+	chosenSlot := int8(0)
+	if targetSlot > 0 {
+		if targetSlot > maxSlot {
+			return 0, nil, false, 0, fmt.Errorf("【%s】尚未开启第 %d 个凹槽", equip.Name, targetSlot)
+		}
+		if occupied[targetSlot] {
+			return 0, nil, false, 0, fmt.Errorf("该凹槽已镶嵌灵石，请先摘取后再镶嵌")
+		}
+		chosenSlot = targetSlot
+	} else {
+		for sIdx := int8(1); sIdx <= maxSlot; sIdx++ {
+			if !occupied[sIdx] {
+				chosenSlot = sIdx
+				break
+			}
+		}
+		if chosenSlot <= 0 {
+			return 0, nil, false, 0, fmt.Errorf("【%s】已开启的 %d 个凹槽已全部镶嵌满", equip.Name, equip.SocketCount)
+		}
+	}
+
+	p.Bag.mu.Lock()
+	var gemSlot int16
+	var gemItem *Item
+	for slot, it := range p.Bag.Slots {
+		if it != nil && (it.InstanceID == gemInstanceID || int32(it.InstanceID) == int32(gemInstanceID)) {
+			gemSlot = slot
+			gemItem = it
+			break
+		}
+	}
+	if gemItem == nil || gemItem.Type == ItemTypeEquip || gemItem.Slot != EquipSlotNone || gemItem.Count < 1 {
+		p.Bag.mu.Unlock()
+		return 0, nil, false, 0, fmt.Errorf("请先选择可镶嵌的灵石")
+	}
+	tpl, ok := config.GetGemTemplate(gemItem.TemplateID)
+	if !ok || tpl == nil {
+		p.Bag.mu.Unlock()
+		return 0, nil, false, 0, fmt.Errorf("请先选择可镶嵌的灵石")
+	}
+
+	gemItem.TemplateID = tpl.TemplateID
+	gemItem.Count--
+	if gemItem.Count <= 0 {
+		delete(p.Bag.Slots, gemSlot)
+		gemRemoved = true
+		removedGemID = gemItem.InstanceID
+	}
+	p.Bag.mu.Unlock()
+
+	equip.InlaidGems = append(equip.InlaidGems, InlaidGem{
+		SlotIndex: chosenSlot,
+		GemID:     tpl.TemplateID,
+		Name:      tpl.Name,
+		Level:     tpl.Level,
+		Bonus:     gemBonusFromTemplate(tpl),
+	})
+	equip.CalculateScore()
+	p.RecalculateStats()
+	return chosenSlot, tpl, gemRemoved, removedGemID, nil
+}
+
+// ExtractGemFromSlot 从已穿戴或背包内装备的指定凹槽摘取灵石并放回随身背包
+func (p *Player) ExtractGemFromSlot(equipInstanceID int64, slotIndex int8) (equip *Item, isEquipped bool, gemTpl *config.GemTemplate, err error) {
+	if p == nil || p.Bag == nil {
+		return nil, false, nil, fmt.Errorf("角色背包系统未就绪")
+	}
+	var found bool
+	equip, isEquipped, _, found = p.FindEquipmentByInstanceID(equipInstanceID)
+	if !found || equip == nil {
+		return nil, false, nil, fmt.Errorf("未找到目标装备")
+	}
+
+	equip.SyncMetaFromTemplate()
+	normalizeItemLegacyGems(equip)
+	if equip.SocketCount <= 0 || slotIndex <= 0 || slotIndex > equip.SocketCount {
+		return nil, isEquipped, nil, fmt.Errorf("凹槽编号无效，无法摘取灵石")
+	}
+
+	used := make(map[int8]bool, len(equip.InlaidGems))
+	targetIdx := -1
+	for i := range equip.InlaidGems {
+		resolvedSlot := equip.InlaidGems[i].SlotIndex
+		if resolvedSlot <= 0 || resolvedSlot > equip.SocketCount || used[resolvedSlot] {
+			resolvedSlot = 0
+			for cand := int8(1); cand <= equip.SocketCount; cand++ {
+				if !used[cand] {
+					resolvedSlot = cand
+					break
+				}
+			}
+		}
+		if resolvedSlot > 0 {
+			used[resolvedSlot] = true
+			if resolvedSlot == slotIndex {
+				targetIdx = i
+				break
+			}
+		}
+	}
+	if targetIdx < 0 {
+		return nil, isEquipped, nil, fmt.Errorf("该凹槽尚未镶嵌灵石")
+	}
+
+	removed := equip.InlaidGems[targetIdx]
+	tpl, ok := config.GetGemTemplate(removed.GemID)
+	if !ok || tpl == nil {
+		statName, val := gemStatDisplayFromBonus(removed.Bonus)
+		tpl = &config.GemTemplate{
+			TemplateID:  config.NormalizeGemTemplateID(removed.GemID),
+			Name:        removed.Name,
+			Level:       removed.Level,
+			StatName:    statName,
+			Value:       val,
+			Description: fmt.Sprintf("%s（%s +%d）", removed.Name, statName, val),
+		}
+		if tpl.Name == "" {
+			tpl.Name = "灵石"
+		}
+	}
+
+	if addErr := p.AddBagConsumable(tpl.TemplateID, tpl.Name, 1, tpl.Description); addErr != nil {
+		return nil, isEquipped, nil, fmt.Errorf("随身背包已满，无法取回灵石")
+	}
+
+	equip.InlaidGems = append(equip.InlaidGems[:targetIdx], equip.InlaidGems[targetIdx+1:]...)
+	equip.CalculateScore()
+	p.RecalculateStats()
+	return equip, isEquipped, tpl, nil
+}
+
 // CalculateCombatPower 综合计算角色整体战斗力评分
 func (p *Player) CalculateCombatPower() int32 {
 	stats := p.TotalStats
@@ -2107,9 +2466,23 @@ func formatItemDetailSnapshot(item *Item) (int32, string) {
 	if item == nil {
 		return 0, ""
 	}
+	if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		return item.TemplateID, config.FormatGemDetailDescription(gemTpl, item.Count)
+	}
+	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		return item.TemplateID, formatItemFallback(item)
+	}
 	protoID := config.ClientPrototypeID(item.TemplateID, item.Quality)
 	if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil {
-		return protoID, tpl.FormatDetailDescriptionFull(item.Quality, item.EnhanceLevel, item.Durability, item.IsIdentified, item.Qualifications)
+		return protoID, tpl.FormatDetailDescriptionWithSockets(
+			item.Quality,
+			item.EnhanceLevel,
+			item.Durability,
+			item.IsIdentified,
+			item.Qualifications,
+			item.SocketCount,
+			item.BuildSocketEntries(),
+		)
 	}
 	return protoID, formatItemFallback(item)
 }
@@ -2565,7 +2938,7 @@ func (p *Player) AddBagGear(info npc.EquippedItemInfo) error {
 	return err
 }
 
-// AddBagConsumable 满足 npc.PlayerBridge 接口，将购买或获赠的消耗品/杂货叠加或放入随身背包
+// AddBagConsumable 满足 npc.PlayerBridge 接口，将购买或获赠的消耗品/杂货叠加或拆堆放入随身背包
 func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, description string) error {
 	if count <= 0 {
 		return nil
@@ -2574,43 +2947,93 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 		return fmt.Errorf("随身背包尚未就绪")
 	}
 
+	prototypeID = config.NormalizeGemTemplateID(prototypeID)
 	const defaultMaxStack int32 = 99
 	p.Bag.mu.Lock()
-	for _, it := range p.Bag.Slots {
-		if it == nil || it.TemplateID != prototypeID || it.Type == ItemTypeEquip {
+	defer p.Bag.mu.Unlock()
+
+	capacity := p.Bag.Capacity
+	if capacity <= 0 {
+		capacity = DefaultBagCapacity
+	}
+
+	var partialStacks []*Item
+	var freeRoom int64
+	var emptySlots []int16
+	for slot := int16(1); slot <= capacity; slot++ {
+		it, exists := p.Bag.Slots[slot]
+		if !exists || it == nil {
+			emptySlots = append(emptySlots, slot)
+			freeRoom += int64(defaultMaxStack)
+			continue
+		}
+		if it.TemplateID != prototypeID || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone {
 			continue
 		}
 		maxStack := it.MaxStack
 		if maxStack <= 0 {
 			maxStack = defaultMaxStack
 		}
-		if it.Count+count <= maxStack {
-			it.Count += count
-			p.Bag.mu.Unlock()
-			return nil
+		if it.Count < maxStack {
+			partialStacks = append(partialStacks, it)
+			freeRoom += int64(maxStack - it.Count)
 		}
 	}
-	p.Bag.mu.Unlock()
 
-	item := &Item{
-		InstanceID: NextItemInstanceID(),
-		TemplateID: prototypeID,
-		Name:       name,
-		Type:       ItemTypeConsumable,
-		Slot:       EquipSlotNone,
-		Count:      count,
-		MaxStack:   defaultMaxStack,
+	if freeRoom < int64(count) {
+		return fmt.Errorf("随身背包已满，无法容纳更多物品")
 	}
-	if prototypeID == 1000001 || strings.Contains(name, "金创药") {
-		item.Stats.MaxHP = 300
-	} else if prototypeID == 1000002 || strings.Contains(name, "回气丹") {
-		item.Stats.MaxMP = 150
+
+	remain := count
+	for _, it := range partialStacks {
+		if remain <= 0 {
+			break
+		}
+		maxStack := it.MaxStack
+		if maxStack <= 0 {
+			maxStack = defaultMaxStack
+		}
+		add := maxStack - it.Count
+		if add > remain {
+			add = remain
+		}
+		it.Count += add
+		remain -= add
 	}
-	if description != "" {
-		item.Ext = map[string]any{"description": description}
+
+	itemType := ItemTypeConsumable
+	if config.IsGemTemplateID(prototypeID) {
+		itemType = ItemTypeGeneral
 	}
-	_, err := p.AddBagItem(item)
-	return err
+	for _, slot := range emptySlots {
+		if remain <= 0 {
+			break
+		}
+		stackCnt := remain
+		if stackCnt > defaultMaxStack {
+			stackCnt = defaultMaxStack
+		}
+		item := &Item{
+			InstanceID: NextItemInstanceID(),
+			TemplateID: prototypeID,
+			Name:       name,
+			Type:       itemType,
+			Slot:       EquipSlotNone,
+			Count:      stackCnt,
+			MaxStack:   defaultMaxStack,
+		}
+		if prototypeID == 1000001 || strings.Contains(name, "金创药") {
+			item.Stats.MaxHP = 300
+		} else if prototypeID == 1000002 || strings.Contains(name, "回气丹") {
+			item.Stats.MaxMP = 150
+		}
+		if description != "" {
+			item.Ext = map[string]any{"description": description}
+		}
+		p.Bag.Slots[slot] = item
+		remain -= stackCnt
+	}
+	return nil
 }
 
 // ConsumeBagConsumable 在随身背包中按流水号或模板编号检索并消耗一件非装备消耗品

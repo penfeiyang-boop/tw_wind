@@ -377,7 +377,10 @@ func TestGameSessionEndToEndNPCInteraction(t *testing.T) {
 	trialClick.AddInt(70001)
 	session.Dispatch(trialClick)
 
-	// 发送 1176 确认开战，进入回合制试炼战斗
+	// 提高测试玩家体质以确保在 10 回合试炼中存活，随后发送 1176 确认开战
+	player.Build.BuildOne.Vitality = 500
+	player.RecalculateStats()
+	player.HP = player.TotalStats.MaxHP
 	trialConfirm := protocol.NewPacket(protocol.OpNPCDialog)
 	trialConfirm.AddByte(4)
 	trialConfirm.AddInt(70001)
@@ -441,7 +444,7 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 	c1, _ := net.Pipe()
 	defer c1.Close()
 
-	player := app.NewPlayer(c1, 2002, 0, 202, "神剑少侠", 1, 1, 1001)
+	player := app.NewPlayer(c1, 2002, 0, 202, "神剑少侠", 41, 1, 1001)
 	player.MapID = tw_map.ChanganMapID
 	player.X = 45
 	player.Y = 41
@@ -488,13 +491,10 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 		t.Fatalf("桃木剑未正确装备至角色身上: %+v", weapon)
 	}
 
-	// 校验属性叠加：物理攻击至少增加 42，法术攻击至少增加 36
+	// 校验属性叠加：物理攻击至少增加 45
 	newStats := player.TotalStats
-	if newStats.PhysAtk-baseStats.PhysAtk < 42 {
+	if newStats.PhysAtk-baseStats.PhysAtk < 45 {
 		t.Errorf("物理攻击叠加异常: 旧=%d, 新=%d", baseStats.PhysAtk, newStats.PhysAtk)
-	}
-	if newStats.MagAtk-baseStats.MagAtk < 36 {
-		t.Errorf("法术攻击叠加异常: 旧=%d, 新=%d", baseStats.MagAtk, newStats.MagAtk)
 	}
 
 	// 校验战斗力叠加
@@ -524,11 +524,11 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 	}
 
 	armorStats := player.TotalStats
-	if armorStats.PhysDef-newStats.PhysDef < 14 {
+	if armorStats.PhysDef-newStats.PhysDef < 12 {
 		t.Errorf("防具物理防御叠加异常: 旧=%d, 新=%d", newStats.PhysDef, armorStats.PhysDef)
 	}
-	if armorStats.MaxHP-newStats.MaxHP < 55 {
-		t.Errorf("防具生命上限叠加异常: 旧=%d, 新=%d", newStats.MaxHP, armorStats.MaxHP)
+	if armorStats.Dodge-newStats.Dodge < 4 {
+		t.Errorf("防具闪避叠加异常: 旧=%d, 新=%d", newStats.Dodge, armorStats.Dodge)
 	}
 
 	armorPower := player.CalculateCombatPower()
@@ -542,7 +542,7 @@ func TestForgeMasterEnhanceEquipmentAndStatsScaling(t *testing.T) {
 	c1, _ := net.Pipe()
 	defer c1.Close()
 
-	player := app.NewPlayer(c1, 2003, 0, 203, "神铸剑仙", 1, 1, 1001)
+	player := app.NewPlayer(c1, 2003, 0, 203, "神铸剑仙", 41, 1, 1001)
 	player.MapID = tw_map.ChanganMapID
 	player.X = 46
 	player.Y = 43

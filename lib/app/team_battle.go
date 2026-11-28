@@ -104,17 +104,11 @@ func flushTeamPackets(out []teamOutboundPacket) {
 
 func newTeamFighterFromPlayer(sess *GameSession, p *Player, pos int16) *teamFighter {
 	p.RecalculateStats()
-	if p.TotalStats.MaxHP < 5000 {
-		p.TotalStats.MaxHP = 5000
-	}
-	if p.HP <= 0 || p.HP < p.TotalStats.MaxHP {
+	if p.HP <= 0 {
 		p.HP = p.TotalStats.MaxHP
 	}
-	if p.TotalStats.MaxMP < 2500 {
-		p.TotalStats.MaxMP = 2500
-	}
-	if p.MP < 500 {
-		p.MP = p.TotalStats.MaxMP
+	if p.MP < 0 {
+		p.MP = 0
 	}
 
 	modelID := p.SpriteID
@@ -310,6 +304,9 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 			tf.hp, tf.maxHP, tf.mp, tf.maxMP,
 			tf.charID, tf.name, tf.sp, 1, tf.position,
 		))
+		unitPackets = append(unitPackets, newPlayerArmorAppearancePacket(tf.charID, resolvePlayerArmorAppearance(tf.player), false))
+		weaponClass, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(tf.player)
+		unitPackets = append(unitPackets, buildPlayerWeaponAppearancePackets(tf.charID, tf.modelID, weaponClass, weaponImageID, weaponEffectID, false)...)
 	}
 	for _, enemy := range normEnemies {
 		unitPackets = append(unitPackets, newBattleCombatantPacket(
@@ -1455,6 +1452,8 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 
 	if !closed {
 		sess.SyncWealth()
+		sess.SyncVitals()
+		_ = sess.SavePlayer()
 		if f.fled {
 			sess.SendSystemNotice(fmt.Sprintf("已脱离与【%s】的战斗。", tb.enemies[0].Name))
 		}

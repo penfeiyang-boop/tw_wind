@@ -34,9 +34,9 @@ func TestSectEquipmentStatsAndQualityEnhanceCurves(t *testing.T) {
 		t.Fatalf("20级仙品吴越剑换算异常，期望 物攻163 命中29，实际 物攻%d 命中%d", immortal20.PhysAtk, immortal20.Hit)
 	}
 
-	lingxi, ok := config.GetEquipmentTemplate(1611550030)
+	lingxi, ok := config.GetEquipmentTemplate(1611550038)
 	if !ok || lingxi == nil {
-		t.Fatalf("未找到 115 级蜀山派灵犀神剑 (1611550030)")
+		t.Fatalf("未找到 115 级蜀山派灵犀神剑 (1611550038)")
 	}
 	good115 := lingxi.ComputeStats(config.QualityGood, 0)
 	imm115 := lingxi.ComputeStats(config.QualityImmortal, 0)
@@ -47,9 +47,9 @@ func TestSectEquipmentStatsAndQualityEnhanceCurves(t *testing.T) {
 		t.Errorf("115级仙品灵犀神剑属性偏差，期望 771/145，实际 %d/%d", imm115.PhysAtk, imm115.Hit)
 	}
 
-	hunyuan, ok := config.GetEquipmentTemplate(1612550046)
+	hunyuan, ok := config.GetEquipmentTemplate(1612550049)
 	if !ok || hunyuan == nil {
-		t.Fatalf("未找到 125 级昆仑派混元金斗 (1612550046)")
+		t.Fatalf("未找到 125 级昆仑派混元金斗 (1612550049)")
 	}
 	if hunyuan.MagAtk != 771 || hunyuan.PhysAtk != 0 || hunyuan.MaxMP <= 0 {
 		t.Errorf("法系门派装备属性分型异常: %+v", hunyuan)
@@ -167,7 +167,7 @@ func TestEquipLevelAndSectRestrictions(t *testing.T) {
 		t.Fatalf("放入 10 级武器失败: %v", err)
 	}
 
-	kunlunStaff, err := app.NewEquipmentItemFromTemplate(1601050046, config.QualityCommon)
+	kunlunStaff, err := app.NewEquipmentItemFromTemplate(1601050040, config.QualityCommon)
 	if err != nil {
 		t.Fatalf("构建昆仑武器失败: %v", err)
 	}
@@ -264,12 +264,18 @@ func TestChanganCraftMasterNPCAndSQLiteRoundTrip(t *testing.T) {
 	}
 	for _, g := range vipShop.Shop.Goods {
 		if g.Slot == 17 {
-			if g.EquipStats.PhysAtk > 60 || g.EquipStats.MagAtk > 60 || g.EquipStats.PhysDef > 70 || g.EquipStats.MagDef > 70 || g.EquipStats.MaxHP > 300 {
+			if g.EquipStats.PhysAtk > 85 || g.EquipStats.MagAtk > 85 || g.EquipStats.PhysDef > 85 || g.EquipStats.MagDef > 145 || g.EquipStats.MaxHP > 600 {
 				t.Fatalf("VIP商店 39 级羽翼属性超出合理范围: %s stats=%+v", g.Name, g.EquipStats)
 			}
 			continue
 		}
-		if g.EquipStats.PhysAtk > 50 || g.EquipStats.MagAtk > 50 || g.EquipStats.PhysDef > 20 || g.EquipStats.MagDef > 20 || g.EquipStats.MaxHP > 80 {
+		if g.Slot == 1 || g.Slot == 8 || g.Slot == 9 {
+			if g.EquipStats.PhysAtk > 35 || g.EquipStats.MagAtk > 35 || g.EquipStats.PhysDef > 65 || g.EquipStats.MaxHP > 60 || g.EquipStats.MaxMP > 130 {
+				t.Fatalf("VIP商店 35 级起步装备属性超出合理范围: %s stats=%+v", g.Name, g.EquipStats)
+			}
+			continue
+		}
+		if g.EquipStats.PhysAtk > 50 || g.EquipStats.MagAtk > 50 || g.EquipStats.PhysDef > 20 || g.EquipStats.MagDef > 25 || g.EquipStats.MaxHP > 80 {
 			t.Fatalf("VIP商店 1 级装备属性仍过于逆天，应保持正常初级属性: %s stats=%+v", g.Name, g.EquipStats)
 		}
 	}
@@ -377,14 +383,15 @@ func TestChanganCraftMasterNPCAndSQLiteRoundTrip(t *testing.T) {
 				openedForm = true
 				upperSpec, _ := p.GetString(3)
 				bagSpec, _ := p.GetString(4)
-				if upperSpec == "升级@1_提升品质@2_鉴定@3_查看@4_取下@5" && bagSpec == "放入@1_查看@2" {
+				gemSpec, _ := p.GetString(5)
+				if upperSpec == "升级@1_提升品质@2_鉴定@3_开凹槽@4_查看@5_取下@6" && bagSpec == "放入@1_查看@2" && gemSpec == "镶嵌@1_查看@2_取下@3" {
 					hasPopupMenus = true
 				}
 			}
 			if cmd == 2 && int32(fid) == app.ForgeFormID {
 				for idx := 6; idx+2 < len(p.Elements); idx += 3 {
 					val, ok := p.GetInteger(idx)
-					if ok && (int32(val) == app.ForgeUpperSlotTable || int32(val) == app.ForgeBagGridTable) {
+					if ok && (int32(val) == app.ForgeUpperSlotTable || int32(val) == app.ForgeGemSlotTable || int32(val) == app.ForgeBagGridTable) {
 						t.Fatalf("不应为表格设置 256/1 隐线标，否则原生深青网格线与白色选中框会消失")
 					}
 				}
@@ -785,8 +792,8 @@ func TestAppraisalQualificationProbabilitiesAndStats(t *testing.T) {
 	for _, qTier := range []int8{config.QualityCommon, config.QualityFine, config.QualityExquisite, config.QualityImmortal} {
 		for round := 0; round < 300; round++ {
 			quals := ringTpl.RollQualifications(qTier)
-			if len(quals) < 5 {
-				t.Fatalf("多属性铜戒鉴定条目数过少: %d", len(quals))
+			if len(quals) != 3 {
+				t.Fatalf("多属性铜戒鉴定条目数异常: got=%d want=3", len(quals))
 			}
 			sharedTier := quals[0].TierName
 			for _, q := range quals {

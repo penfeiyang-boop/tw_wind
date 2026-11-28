@@ -267,11 +267,13 @@ func TestOpenSkillPanelAndChromePackets(t *testing.T) {
 	packets := drainPackets(clientConn, 300*time.Millisecond)
 
 	var foundList16, foundCombat14, foundUIAsset, foundOpenForm, foundChrome2500, foundTable2500 bool
+	sub0Count := 0
 	for _, pkt := range packets {
 		switch pkt.OpCode {
 		case protocol.OpSkillPacket:
 			if sub, ok := pkt.GetByte(0); ok {
-				if sub == 16 {
+				switch sub {
+				case 16:
 					foundList16 = true
 					// 验证 13 字段结构
 					count, _ := pkt.GetByte(1)
@@ -281,7 +283,22 @@ func TestOpenSkillPanelAndChromePackets(t *testing.T) {
 							t.Errorf("技能名称解析为空")
 						}
 					}
-				} else if sub == 14 {
+				case 0:
+					cnt, _ := pkt.GetByte(1)
+					if cnt != 1 {
+						t.Errorf("1103 SubCmd 0 期望逐条发送 (count=1) 以保证客户端 ax.p 幂等更新，实际 count=%d", cnt)
+					}
+					if len(pkt.Elements) != 15 {
+						t.Errorf("1103 SubCmd 0 单技能封包元素数量异常，期望 15，实际 %d", len(pkt.Elements))
+					} else {
+						category, _ := pkt.GetByte(9)
+						disabledFlag, _ := pkt.GetByte(11)
+						if category <= 0 || category == 20 || disabledFlag != 0 {
+							t.Errorf("技能字段未满足客户端战斗界面显示条件 (as.java:825): category=%d, disabledFlag=%d", category, disabledFlag)
+						}
+					}
+					sub0Count++
+				case 14:
 					foundCombat14 = true
 				}
 			}
@@ -311,8 +328,8 @@ func TestOpenSkillPanelAndChromePackets(t *testing.T) {
 		}
 	}
 
-	if !foundList16 || !foundCombat14 {
-		t.Errorf("技能列表封包缺失: 16=%v, 14=%v", foundList16, foundCombat14)
+	if !foundList16 || !foundCombat14 || sub0Count == 0 {
+		t.Errorf("技能列表封包缺失: 16=%v, 14=%v, sub0Count=%d", foundList16, foundCombat14, sub0Count)
 	}
 	if !foundUIAsset || !foundOpenForm {
 		t.Errorf("Form 187 UI下发或打开封包缺失: asset=%v, open=%v", foundUIAsset, foundOpenForm)
@@ -427,16 +444,61 @@ func TestSkillDetailInspectionAndUpgrade(t *testing.T) {
 	_ = protocol.WriteFrame(clientConn, rowClick)
 
 	packets := drainPackets(clientConn, 200*time.Millisecond)
-	foundDetailChrome := false
+	var foundDetailChrome, foundDetailUI, foundDetailStyle, foundDetailNameColor bool
 	for _, pkt := range packets {
-		if pkt.OpCode == protocol.OpUITextInjector {
-			if chromeStr, ok := pkt.GetString(3); ok && (chromeStr == "技能详情_@_@返回" || bytes.Contains([]byte(chromeStr), []byte("技能详情"))) {
+		switch pkt.OpCode {
+		case protocol.OpUITextInjector:
+			wid, _ := pkt.GetInteger(1)
+			txt, _ := pkt.GetString(3)
+			if int32(wid) == app.SkillListFormBase && txt == "技能信息_@_@返回" {
 				foundDetailChrome = true
+			}
+			if int32(wid) == app.SkillDetailName && (txt == "0御剑诀" || txt == "a御剑诀") {
+				foundDetailNameColor = true
+			}
+		case protocol.OpMapAssets:
+			if sub, ok := pkt.GetByte(0); ok && sub == 44 {
+				rawZip, _ := pkt.GetBytes(2)
+				uiBytes := app.UnzipStoredBytes(rawZip)
+				for _, snippet := range []string{"*9升级所需条件", "*0所需等级：", "*0所需门派：", "*0消耗银两：", "*0消耗修为：", "*0技能描述：", "学习技能", "最大升级"} {
+					if !bytes.Contains(uiBytes, []byte(snippet)) {
+						t.Errorf("187.ui 技能信息弹窗缺少关键内容 %q", snippet)
+					}
+				}
+				foundDetailUI = true
+			}
+		case protocol.OpUIForm:
+			if sub, ok := pkt.GetShort(0); ok && sub == 2 {
+				// 验证 1608/2 下发了清除居中对齐 (0x4000000 -> 0) 与无边框 (8 -> 1) 标志
+				var hasPlain, hasLeftAlign bool
+				for i := 0; i+2 < len(pkt.Elements); i++ {
+					idVal, _ := pkt.GetInteger(i)
+					flagVal, _ := pkt.GetInteger(i + 1)
+					enableVal, _ := pkt.GetInteger(i + 2)
+					if int32(idVal) == app.SkillDetailName && flagVal == 8 && enableVal == 1 {
+						hasPlain = true
+					}
+					if int32(idVal) == app.SkillDetailName && flagVal == 0x4000000 && enableVal == 0 {
+						hasLeftAlign = true
+					}
+				}
+				if hasPlain && hasLeftAlign {
+					foundDetailStyle = true
+				}
 			}
 		}
 	}
 	if !foundDetailChrome {
-		t.Errorf("进入技能详情界面未收到技能详情文字注入")
+		t.Errorf("进入技能信息界面未收到 技能信息 Chrome 文字注入")
+	}
+	if !foundDetailUI {
+		t.Errorf("进入技能信息界面未下发新版 187.ui 排版文件")
+	}
+	if !foundDetailStyle {
+		t.Errorf("进入技能信息界面未通过 1608/2 清除标题居中并设置去边框标志")
+	}
+	if !foundDetailNameColor {
+		t.Errorf("进入技能信息界面未向 SkillDetailName 注入配色前缀名称")
 	}
 
 	// 点击升一级按钮 [1608 SubCmd 2 ResourceID 187046]
@@ -504,5 +566,142 @@ func TestSkillAutoCastToggleNativePacket(t *testing.T) {
 
 	if sub != 12 || int32(cID) != 111081 || en != 1 {
 		t.Errorf("自动招式配置响应不符: sub=%d, id=%d, en=%d", sub, cID, en)
+	}
+}
+
+// TestBattleEntrySyncsPlayerSkillListIdempotently 验证开战同步会通过 1103 SubCmd 0 填充客户端战斗技能列表 ax.p，且多次同步不会产生重复项
+func TestBattleEntrySyncsPlayerSkillListIdempotently(t *testing.T) {
+	session, _, clientConn, serverConn := setupTestGameSession(t, app.SectShushan)
+	defer clientConn.Close()
+	defer serverConn.Close()
+
+	go func() {
+		for {
+			pkt, err := protocol.ReadFrame(serverConn)
+			if err != nil {
+				return
+			}
+			session.Dispatch(pkt)
+		}
+	}()
+
+	// net.Pipe 为无缓冲同步管道，持续异步读取客户端收包以避免服务端写包阻塞
+	receivedCh := make(chan *protocol.Packet, 256)
+	go func() {
+		defer close(receivedCh)
+		for {
+			pkt, err := protocol.ReadFrame(clientConn)
+			if err != nil {
+				return
+			}
+			receivedCh <- pkt
+		}
+	}()
+	collectPackets := func(wait time.Duration) []*protocol.Packet {
+		var out []*protocol.Packet
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		for {
+			select {
+			case pkt, ok := <-receivedCh:
+				if !ok {
+					return out
+				}
+				out = append(out, pkt)
+			case <-timer.C:
+				return out
+			}
+		}
+	}
+
+	enemies := []app.BattleEnemyCombatant{
+		{
+			ID:      300,
+			Name:    "试炼弟子",
+			Level:   10,
+			Sect:    41,
+			ModelID: 1004,
+			HP:      500,
+			MaxHP:   500,
+			MP:      200,
+			MaxMP:   200,
+		},
+	}
+
+	if !session.StartBattleWithEnemies(nil, enemies) {
+		t.Fatalf("启动测试战斗失败")
+	}
+	firstSyncPackets := collectPackets(250 * time.Millisecond)
+
+	// 再次触发技能同步，模拟战斗中打开技能面板或再次进入战斗
+	openPkt := protocol.NewPacket(protocol.OpSkillPacket)
+	openPkt.AddByte(15)
+	_ = protocol.WriteFrame(clientConn, openPkt)
+	secondSyncPackets := collectPackets(250 * time.Millisecond)
+
+	type clientSkillEntry struct {
+		name     string
+		clientID int32
+		category int8
+		disabled int8
+	}
+	// 严格按客户端 s.java:6459-6490 逻辑模拟 ax.p 的接收与更新行为
+	var axP []clientSkillEntry
+	applyPackets := func(pkts []*protocol.Packet) {
+		for _, pkt := range pkts {
+			if pkt.OpCode != protocol.OpSkillPacket {
+				continue
+			}
+			sub, _ := pkt.GetByte(0)
+			if sub != 0 {
+				continue
+			}
+			cnt, _ := pkt.GetByte(1)
+			if cnt != 1 {
+				t.Fatalf("1103 SubCmd 0 必须以 count=1 逐条发送，否则客户端会重复追加，实际 count=%d", cnt)
+			}
+			name, _ := pkt.GetString(2)
+			clientID, _ := pkt.GetInteger(3)
+			category, _ := pkt.GetByte(9)
+			disabled, _ := pkt.GetByte(11)
+			entry := clientSkillEntry{
+				name:     name,
+				clientID: int32(clientID),
+				category: category,
+				disabled: disabled,
+			}
+			replaced := false
+			for i := range axP {
+				if axP[i].clientID == entry.clientID {
+					axP[i] = entry
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				axP = append(axP, entry)
+			}
+		}
+	}
+
+	applyPackets(firstSyncPackets)
+	firstCount := len(axP)
+	if firstCount == 0 {
+		t.Fatalf("进入战斗后客户端 ax.p 技能列表为空，战斗中将无法选择技能")
+	}
+
+	applyPackets(secondSyncPackets)
+	if len(axP) != firstCount {
+		t.Fatalf("重复同步技能后客户端 ax.p 出现重复或数量变化: first=%d, second=%d", firstCount, len(axP))
+	}
+
+	visibleInBattle := 0
+	for _, sk := range axP {
+		if sk.category > 0 && sk.category != 20 && sk.disabled == 0 {
+			visibleInBattle++
+		}
+	}
+	if visibleInBattle != firstCount {
+		t.Fatalf("存在不符合客户端战斗界面展示条件(as.java:825)的技能: total=%d, visible=%d", firstCount, visibleInBattle)
 	}
 }
