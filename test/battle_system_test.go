@@ -102,7 +102,7 @@ func TestTrialBattleEnterAndRoundSettlement(t *testing.T) {
 	_ = serverConn.Close()
 	<-done
 
-	var hasReset, hasEnterTurn, hasCombatant, hasAction, hasEffect, hasFinish, hasPetList, hasPetStats bool
+	var hasReset, hasEnterTurn, hasCombatant, hasAction, hasEffect, hasFinish bool
 	combatantCount := 0
 	for _, pkt := range received {
 		switch pkt.OpCode {
@@ -140,20 +140,18 @@ func TestTrialBattleEnterAndRoundSettlement(t *testing.T) {
 			hasAction = true
 		case protocol.OpBattleEffect:
 			hasEffect = true
-		case protocol.OpPetControl:
-			hasPetList = true
-		case protocol.OpPetData:
-			hasPetStats = true
+		case protocol.OpPetControl, protocol.OpPetData:
+			t.Errorf("宠物系统未启用，战斗流程不应再下发占位宠物协议包: OpCode=%d", pkt.OpCode)
 		}
 	}
 
-	if combatantCount != 12 {
-		t.Errorf("OpCode 1048 参战单位数量不符（1主角+1宠物+10怪物），期望 12，实际: %d", combatantCount)
+	if combatantCount != 11 {
+		t.Errorf("OpCode 1048 参战单位数量不符（1主角+10怪物），期望 11，实际: %d", combatantCount)
 	}
 
-	if !hasReset || !hasEnterTurn || !hasCombatant || !hasAction || !hasEffect || !hasFinish || !hasPetList || !hasPetStats {
-		t.Errorf("战斗全流程关键协议包缺失: reset=%v, enterTurn=%v, unit=%v, action=%v, effect=%v, finish=%v, petList=%v, petStats=%v",
-			hasReset, hasEnterTurn, hasCombatant, hasAction, hasEffect, hasFinish, hasPetList, hasPetStats)
+	if !hasReset || !hasEnterTurn || !hasCombatant || !hasAction || !hasEffect || !hasFinish {
+		t.Errorf("战斗全流程关键协议包缺失: reset=%v, enterTurn=%v, unit=%v, action=%v, effect=%v, finish=%v",
+			hasReset, hasEnterTurn, hasCombatant, hasAction, hasEffect, hasFinish)
 	}
 }
 
@@ -385,7 +383,6 @@ func TestBattleMidCombatAutoSkillSwitch(t *testing.T) {
 	// 第 1 回合未配置自动技能，客户端点击自动后以普攻(Action=1)开启自动战斗
 	r1Start := getReceivedCount()
 	session.Dispatch(buildAutoCmd(1, 1, player.CharID, 1, 70002, 0, 0))
-	session.Dispatch(buildAutoCmd(1, 1, 50001, 2, 70002, 0, 0))
 	if !waitActionInRange(r1Start, player.CharID, 1, "") {
 		t.Fatalf("第 1 回合应执行普通攻击")
 	}
@@ -408,7 +405,6 @@ func TestBattleMidCombatAutoSkillSwitch(t *testing.T) {
 
 	// 客户端因 1103/12 不改写 Form 107 本地缓存，第 2 回合仍上报旧普攻自动包，服务端应实时改为施放万剑归宗
 	session.Dispatch(buildAutoCmd(1, 2, player.CharID, 1, 70002, 0, 0))
-	session.Dispatch(buildAutoCmd(1, 2, 50001, 2, 70002, 0, 0))
 	if !waitActionInRange(r2Start, player.CharID, 99, "万剑归宗") {
 		t.Fatalf("战斗中通过技能面板设置【万剑归宗】后，第 2 回合未能立即释放该技能")
 	}
@@ -422,7 +418,6 @@ func TestBattleMidCombatAutoSkillSwitch(t *testing.T) {
 		t.Fatalf("第 2 回合结束确认后应进入第 3 回合")
 	}
 	session.Dispatch(buildAutoCmd(99, 3, player.CharID, 1, 70002, yuJianLogic.ClientID, 1))
-	session.Dispatch(buildAutoCmd(1, 3, 50001, 2, 70002, 0, 0))
 	if !waitActionInRange(r3Start, player.CharID, 99, "御剑诀") {
 		t.Fatalf("战斗中通过自动设定窗口切换【御剑诀】后，第 3 回合未能立即释放该技能")
 	}
@@ -437,7 +432,6 @@ func TestBattleMidCombatAutoSkillSwitch(t *testing.T) {
 	}
 	session.Dispatch(autoSetPkt)
 	session.Dispatch(buildAutoCmd(99, 4, player.CharID, 1, 70002, yuJianLogic.ClientID, 1))
-	session.Dispatch(buildAutoCmd(1, 4, 50001, 2, 70002, 0, 0))
 	if !waitActionInRange(r4Start, player.CharID, 99, "万剑归宗") {
 		t.Fatalf("战斗中再次通过技能面板切换回【万剑归宗】后，第 4 回合未能立即生效")
 	}
@@ -523,7 +517,6 @@ func TestAutoBattleContinuousTurnsWithoutClientResendAndCancel(t *testing.T) {
 	// 第 1 回合客户端开启自动并仅上报一次 9 字段自动指令（随后客户端 ao.g 置 false，不再重发 1041）
 	r1Start := getReceivedCount()
 	session.Dispatch(buildAutoCmd(1, 1, player.CharID, 1, 70002))
-	session.Dispatch(buildAutoCmd(1, 1, 50001, 2, 70002))
 	if !waitPacket(r1Start, 500*time.Millisecond, func(pkt *protocol.Packet) bool {
 		sub, _ := pkt.GetInteger(0)
 		rnd, _ := pkt.GetInteger(4)
@@ -557,10 +550,9 @@ func TestAutoBattleContinuousTurnsWithoutClientResendAndCancel(t *testing.T) {
 		t.Fatalf("第 2 回合自动出手后未收到 1040/2 播放指令")
 	}
 
-	// 在第 2 回合动画播放期间（awaitingAck=true）点击取消自动，客户端连发人物与宠物两条 3 字段 201
+	// 在第 2 回合动画播放期间（awaitingAck=true）点击取消自动，发送 3 字段 201
 	cancelIdx := getReceivedCount()
 	session.Dispatch(protocol.NewPacket(protocol.OpBattleCommand).AddInt(201).AddByte(2).AddInt(player.CharID))
-	session.Dispatch(protocol.NewPacket(protocol.OpBattleCommand).AddInt(201).AddByte(2).AddInt(50001))
 	if waitPacket(cancelIdx, 40*time.Millisecond, func(pkt *protocol.Packet) bool {
 		sub, _ := pkt.GetInteger(0)
 		return pkt.OpCode == protocol.OpBattleControl && sub == 1

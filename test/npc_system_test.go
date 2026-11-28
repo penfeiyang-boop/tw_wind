@@ -78,6 +78,10 @@ func (m *mockSessionBridge) StartTrialBattle(npc *npc.Definition) bool {
 	return false
 }
 
+func (m *mockSessionBridge) OpenForgeWorkshop(npc *npc.Definition) bool {
+	return false
+}
+
 // TestNPCDefinitionsAndCategories 验证全局 NPC 实体注册与业务分类划分
 func TestNPCDefinitionsAndCategories(t *testing.T) {
 	all := npc.GetAllNPCs()
@@ -379,16 +383,12 @@ func TestGameSessionEndToEndNPCInteraction(t *testing.T) {
 	trialConfirm.AddInt(70001)
 	session.Dispatch(trialConfirm)
 
-	// 循环发送玩家普通攻击指令（OpCode 1041）与宠物攻击指令，清空 10 名试炼敌方单位并完成结算
+	// 循环发送玩家普通攻击指令（OpCode 1041），清空 10 名试炼敌方单位并完成结算
 	player.TotalStats.PhysAtk = 5000
 	for round := int8(1); round <= 12 && session.IsInBattle(); round++ {
 		attackCmd := protocol.NewPacket(protocol.OpBattleCommand)
 		attackCmd.AddByte(1).AddByte(round).AddInt(100).AddByte(1).AddInt(300).AddInt(0).AddByte(0)
 		session.Dispatch(attackCmd)
-
-		petCmd := protocol.NewPacket(protocol.OpBattleCommand)
-		petCmd.AddByte(1).AddByte(round).AddInt(50001).AddByte(2).AddInt(300).AddInt(0).AddByte(0)
-		session.Dispatch(petCmd)
 
 		turnAck := protocol.NewPacket(protocol.OpBattleControl)
 		turnAck.AddByte(2)
@@ -459,10 +459,10 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 		t.Fatalf("点击装备商人失败: %v", err)
 	}
 
-	// 选购【飞仙青锋剑】（PrototypeID: 1600090030，单价 50 银两）
+	// 选购【桃木剑】（PrototypeID: 1600090030，单价 50 仙晶）
 	err = npc.DispatchPurchase(session, 70026, 1600090030, 1)
 	if err != nil {
-		t.Fatalf("选购飞仙青锋剑失败: %v", err)
+		t.Fatalf("选购桃木剑失败: %v", err)
 	}
 
 	// 校验仙晶扣减 50
@@ -472,28 +472,28 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 
 	// 校验购买后直接进入角色随身背包（不直接替换身上穿戴）
 	bagSword, _, inBag := player.FindBagItem(1600090030)
-	if !inBag || bagSword == nil || !strings.HasPrefix(bagSword.Name, "飞仙青锋剑") {
-		t.Fatalf("飞仙青锋剑购买后未进入随身背包: %+v", bagSword)
+	if !inBag || bagSword == nil || !strings.HasPrefix(bagSword.Name, "桃木剑") {
+		t.Fatalf("桃木剑购买后未进入随身背包: %+v", bagSword)
 	}
 
-	// 玩家主动从背包穿戴飞仙青锋剑
+	// 玩家主动从背包穿戴桃木剑
 	_, _, err = player.EquipItemFromBag(bagSword.InstanceID)
 	if err != nil {
-		t.Fatalf("从背包穿戴飞仙青锋剑失败: %v", err)
+		t.Fatalf("从背包穿戴桃木剑失败: %v", err)
 	}
 
 	// 校验武器已装备上身
 	weapon, hasWeapon := player.GetFirstGear()
-	if !hasWeapon || weapon.Slot != 13 || !strings.HasPrefix(weapon.Name, "飞仙青锋剑") {
-		t.Fatalf("飞仙青锋剑未正确装备至角色身上: %+v", weapon)
+	if !hasWeapon || weapon.Slot != 13 || !strings.HasPrefix(weapon.Name, "桃木剑") {
+		t.Fatalf("桃木剑未正确装备至角色身上: %+v", weapon)
 	}
 
-	// 校验属性叠加：物理攻击至少增加 150，法术攻击至少增加 120
+	// 校验属性叠加：物理攻击至少增加 42，法术攻击至少增加 36
 	newStats := player.TotalStats
-	if newStats.PhysAtk-baseStats.PhysAtk < 150 {
+	if newStats.PhysAtk-baseStats.PhysAtk < 42 {
 		t.Errorf("物理攻击叠加异常: 旧=%d, 新=%d", baseStats.PhysAtk, newStats.PhysAtk)
 	}
-	if newStats.MagAtk-baseStats.MagAtk < 120 {
+	if newStats.MagAtk-baseStats.MagAtk < 36 {
 		t.Errorf("法术攻击叠加异常: 旧=%d, 新=%d", baseStats.MagAtk, newStats.MagAtk)
 	}
 
@@ -503,10 +503,10 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 		t.Fatalf("穿戴装备后战斗力未叠加！旧战力=%d, 新战力=%d", basePower, newPower)
 	}
 
-	// 再次花费 50 仙晶选购【玄黄赤练铠】（PrototypeID: 200090000，防具衣服）
+	// 再次花费 50 仙晶选购【轻皮甲】（PrototypeID: 200090000，防具衣服）
 	err = npc.DispatchPurchase(session, 70026, 200090000, 1)
 	if err != nil {
-		t.Fatalf("选购玄黄赤练铠失败: %v", err)
+		t.Fatalf("选购轻皮甲失败: %v", err)
 	}
 
 	if player.Wealth.ImmortalCrystals != 900 {
@@ -516,18 +516,18 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 	// 校验防具进入随身背包并穿戴
 	bagArmor, _, armorInBag := player.FindBagItem(200090000)
 	if !armorInBag || bagArmor == nil {
-		t.Fatalf("玄黄赤练铠未进入随身背包: %+v", bagArmor)
+		t.Fatalf("轻皮甲未进入随身背包: %+v", bagArmor)
 	}
 	_, _, err = player.EquipItemFromBag(bagArmor.InstanceID)
 	if err != nil {
-		t.Fatalf("穿戴玄黄赤练铠失败: %v", err)
+		t.Fatalf("穿戴轻皮甲失败: %v", err)
 	}
 
 	armorStats := player.TotalStats
-	if armorStats.PhysDef-newStats.PhysDef < 120 {
+	if armorStats.PhysDef-newStats.PhysDef < 14 {
 		t.Errorf("防具物理防御叠加异常: 旧=%d, 新=%d", newStats.PhysDef, armorStats.PhysDef)
 	}
-	if armorStats.MaxHP-newStats.MaxHP < 500 {
+	if armorStats.MaxHP-newStats.MaxHP < 55 {
 		t.Errorf("防具生命上限叠加异常: 旧=%d, 新=%d", newStats.MaxHP, armorStats.MaxHP)
 	}
 
@@ -559,16 +559,16 @@ func TestForgeMasterEnhanceEquipmentAndStatsScaling(t *testing.T) {
 		t.Fatalf("连成大师对话包下发缺失")
 	}
 
-	// 为玩家装配一把基础神剑
+	// 为玩家装配一把基础入门武器
 	initWeapon := npc.EquippedItemInfo{
 		InstanceID: 999901,
 		TemplateID: 1600090030,
-		Name:       "飞仙青锋剑",
+		Name:       "桃木剑",
 		Slot:       13,
 		Stats: npc.CombatStats{
-			PhysAtk: 150,
-			MagAtk:  120,
-			Speed:   10,
+			PhysAtk: 42,
+			MagAtk:  36,
+			Speed:   2,
 		},
 	}
 	_ = player.EquipGear(initWeapon)

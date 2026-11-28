@@ -1,8 +1,10 @@
 package app
 
 import (
+	"strings"
 	"sync"
 
+	"tw_wind/config"
 	"tw_wind/lib/protocol"
 )
 
@@ -37,6 +39,10 @@ type scenePlayerSnapshot struct {
 	Title         string
 	RealmBadge    int8
 	WeaponImageID int32
+	WingEquipped  bool
+	WingMainID    int32
+	WingMirrorID  int32
+	WingAccentID  int32
 }
 
 type sceneEntry struct {
@@ -230,6 +236,80 @@ func (h *SceneBroadcastHub) ListOtherEntries(mapID, excludeCharID int32) []scene
 	return result
 }
 
+// ListAllEntries 拷贝返回全服在线玩家除指定角色外的会话与快照副本
+func (h *SceneBroadcastHub) ListAllEntries(excludeCharID int32) []sceneEntry {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if len(h.entries) == 0 {
+		return nil
+	}
+	result := make([]sceneEntry, 0, len(h.entries))
+	for id, entry := range h.entries {
+		if id == excludeCharID || entry == nil || entry.session == nil {
+			continue
+		}
+		result = append(result, *entry)
+	}
+	return result
+}
+
+// FindItemDetailByInstanceID 在全部场景活跃会话持有的角色中按精确流水号查找并格式化物品详情
+func (h *SceneBroadcastHub) FindItemDetailByInstanceID(id int64) (int32, string, bool) {
+	if h == nil || id <= 0 {
+		return 0, "", false
+	}
+
+	h.mu.RLock()
+	sessions := make([]*GameSession, 0, len(h.entries))
+	for _, entry := range h.entries {
+		if entry != nil && entry.session != nil {
+			sessions = append(sessions, entry.session)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, sess := range sessions {
+		if sess.isClosed() {
+			continue
+		}
+		if p := sess.currentPlayer(); p != nil {
+			if protoID, desc, ok := p.FormatItemDetailByInstanceID(id); ok {
+				return protoID, desc, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+func (s *GameSession) currentPlayer() *Player {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	p := s.player
+	s.mu.Unlock()
+	return p
+}
+
+// FindEntryByName 按角色名忽略大小写查找全服在线玩家的会话与快照副本
+func (h *SceneBroadcastHub) FindEntryByName(name string) (sceneEntry, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return sceneEntry{}, false
+	}
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	for _, entry := range h.entries {
+		if entry != nil && entry.session != nil && strings.EqualFold(entry.snapshot.Name, name) {
+			return *entry, true
+		}
+	}
+	return sceneEntry{}, false
+}
+
 func (h *SceneBroadcastHub) addMapMemberLocked(mapID, charID int32) {
 	if mapID <= 0 {
 		return
@@ -270,9 +350,10 @@ func (h *SceneBroadcastHub) collectSessionsLocked(mapID, excludeCharID int32) []
 	return sessions
 }
 
-// ResetMultiplayerStateForTest 重置全局场景与切磋调度中心状态以便集成测试隔离运行
+// ResetMultiplayerStateForTest 重置全局场景、队伍与切磋调度中心状态以便集成测试隔离运行
 func ResetMultiplayerStateForTest() {
 	GlobalSceneHub.Reset()
+	GlobalTeamHub.Reset()
 	GlobalSparHub.Reset()
 }
 
@@ -315,6 +396,7 @@ func (s *GameSession) snapshotFromPlayer() (scenePlayerSnapshot, bool) {
 		}
 		p.Equipment.mu.RUnlock()
 	}
+	wingEquipped, wingMainID, wingMirrorID, wingAccentID := resolvePlayerWingAppearance(p)
 	return scenePlayerSnapshot{
 		CharID:        p.CharID,
 		Name:          p.Name,
@@ -329,6 +411,10 @@ func (s *GameSession) snapshotFromPlayer() (scenePlayerSnapshot, bool) {
 		Title:         p.Title,
 		RealmBadge:    p.RealmBadge,
 		WeaponImageID: weaponImageID,
+		WingEquipped:  wingEquipped,
+		WingMainID:    wingMainID,
+		WingMirrorID:  wingMirrorID,
+		WingAccentID:  wingAccentID,
 	}, true
 }
 
@@ -345,10 +431,14 @@ func newOtherPlayerAppearancePacket(p scenePlayerSnapshot) *protocol.Packet {
 	if sectCode <= 0 || sectCode > 8 {
 		sectCode = 1
 	}
+	var flags int32
+	if GlobalTeamHub.Leader(p.CharID) == p.CharID {
+		flags |= 0x40
+	}
 	return protocol.NewPacket(protocol.OpOtherPlayerAppearance).
 		AddInt(p.CharID).
 		AddInt(modelID).
-		AddInt(0).
+		AddInt(flags).
 		AddInt(int32(p.SectID)).
 		AddInt(0).
 		AddInt(0).
@@ -378,18 +468,114 @@ func newOtherPlayerAppearancePacket(p scenePlayerSnapshot) *protocol.Packet {
 		AddByte(0)
 }
 
-func newPlayerWingAppearancePacket(charID int32) *protocol.Packet {
+// resolveWingVisualByItem 按羽翼等级、羽翼类型与品质解析客户端翅膀动画图层：
+// 39 级统一 9010000 单层；59 级统一 9010000 双层；79 级起按类型区分样式且为单层；100/110/120 级按类型区分样式且为双层；
+// 精品羽翼默认统一 9020000 外圈，79 级以上冰翅膀/影彩采用 9030000+9040000；仙品羽翼采用各自高阶外圈，79 级以上冰翅膀/影彩采用 9090000+9100000
+func resolveWingVisualByItem(item *Item) (mainID, mirrorID, accentID int32) {
+	if item == nil {
+		return 0, 0, 0
+	}
+
+	wingLevel := item.RequiredLevel
+	name := item.Name
+	if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil {
+		if tpl.RequiredLevel > 0 {
+			wingLevel = tpl.RequiredLevel
+		}
+		if tpl.Name != "" {
+			name = tpl.Name
+		}
+	}
+
+	suffix := item.TemplateID % 100
+	isIceWing := suffix == 2 || suffix == 4 || strings.Contains(name, "寒冰") || strings.Contains(name, "影彩")
+	isLuoxiang := suffix == 1 || strings.Contains(name, "罗象")
+	isYaobeng := suffix == 0 || strings.Contains(name, "曜崩")
+
+	immortalAccent := int32(9020000)
+	switch {
+	case isIceWing:
+		immortalAccent = 9100000
+	case isLuoxiang:
+		immortalAccent = 9060000
+	case isYaobeng:
+		immortalAccent = 9080000
+	}
+
+	baseID := int32(9010000)
+	dualLayer := false
+
+	switch {
+	case wingLevel < 59:
+		baseID = 9010000
+		dualLayer = false
+	case wingLevel < 79:
+		baseID = 9010000
+		dualLayer = true
+	default:
+		dualLayer = wingLevel >= 100
+		switch {
+		case isIceWing:
+			if item.Quality >= config.QualityImmortal {
+				baseID = 9090000
+			} else {
+				baseID = 9030000
+			}
+		case isLuoxiang:
+			baseID = 9050000
+		case isYaobeng:
+			baseID = 9070000
+		}
+	}
+
+	if dualLayer {
+		mirrorID = baseID
+	}
+	if item.Quality >= config.QualityImmortal {
+		accentID = immortalAccent
+	} else if item.Quality == config.QualityExquisite {
+		if isIceWing && wingLevel >= 79 {
+			accentID = 9040000
+		} else {
+			accentID = 9020000
+		}
+	}
+	return baseID, mirrorID, accentID
+}
+
+func resolvePlayerWingAppearance(p *Player) (equipped bool, mainID, mirrorID, accentID int32) {
+	if p == nil || p.Equipment == nil {
+		return false, 0, 0, 0
+	}
+	p.Equipment.mu.RLock()
+	wingItem := p.Equipment.Slots[int16(EquipSlotWing)]
+	if wingItem == nil {
+		p.Equipment.mu.RUnlock()
+		return false, 0, 0, 0
+	}
+	mainID, mirrorID, accentID = resolveWingVisualByItem(wingItem)
+	p.Equipment.mu.RUnlock()
+	return true, mainID, mirrorID, accentID
+}
+
+func newPlayerWingAppearancePacket(charID int32, equipped bool, mainID, mirrorID, accentID int32) *protocol.Packet {
+	subCmd := int8(2)
+	if equipped {
+		subCmd = 1
+	} else {
+		mainID, mirrorID, accentID = 0, 0, 0
+	}
 	return protocol.NewPacket(protocol.OpAppearance).
-		AddByte(1).
+		AddByte(subCmd).
 		AddInt(charID).
 		AddByte(0).
 		AddByte(3).
 		AddByte(17).
-		AddInt(9010000).
+		AddInt(mainID).
 		AddByte(40).
-		AddInt(9010000).
+		AddInt(mirrorID).
 		AddByte(41).
-		AddInt(9020000).
+		AddInt(accentID).
 		AddByte(0)
 }
 
@@ -404,12 +590,12 @@ func newPlayerWeaponAppearancePacket(charID, weaponImageID int32) *protocol.Pack
 		AddByte(0)
 }
 
-func sendPlayerAppearanceLayers(dst *GameSession, charID, weaponImageID int32) {
-	if dst == nil || charID <= 0 {
+func sendPlayerAppearanceLayers(dst *GameSession, snap scenePlayerSnapshot) {
+	if dst == nil || snap.CharID <= 0 {
 		return
 	}
-	_ = dst.SendPacket(newPlayerWingAppearancePacket(charID))
-	_ = dst.SendPacket(newPlayerWeaponAppearancePacket(charID, weaponImageID))
+	_ = dst.SendPacket(newPlayerWingAppearancePacket(snap.CharID, snap.WingEquipped, snap.WingMainID, snap.WingMirrorID, snap.WingAccentID))
+	_ = dst.SendPacket(newPlayerWeaponAppearancePacket(snap.CharID, snap.WeaponImageID))
 }
 
 func newPlayerPlacementPacket(charID int32, x, y int16, mapID int32, mode int8) *protocol.Packet {
@@ -439,7 +625,7 @@ func sendOtherPlayerToSession(dst *GameSession, other scenePlayerSnapshot) {
 	}
 	_ = dst.SendPacket(newOtherPlayerAppearancePacket(other))
 	_ = dst.SendPacket(newPlayerPlacementPacket(other.CharID, other.X, other.Y, other.MapID, 3))
-	sendPlayerAppearanceLayers(dst, other.CharID, other.WeaponImageID)
+	sendPlayerAppearanceLayers(dst, other)
 }
 
 func broadcastPacketToSessions(recipients []*GameSession, pkt *protocol.Packet) {
@@ -530,7 +716,7 @@ func (s *GameSession) broadcastSceneMovement(mapID, charID int32, oldX, oldY, x,
 			sendOtherPlayerToSession(s, other.snapshot)
 			if hasSelf {
 				_ = other.session.SendPacket(newOtherPlayerAppearancePacket(selfSnap))
-				sendPlayerAppearanceLayers(other.session, selfSnap.CharID, selfSnap.WeaponImageID)
+				sendPlayerAppearanceLayers(other.session, selfSnap)
 			}
 		}
 		_ = other.session.SendPacket(movePkt)
@@ -539,17 +725,17 @@ func (s *GameSession) broadcastSceneMovement(mapID, charID int32, oldX, oldY, x,
 
 // broadcastPlayerAppearance 将自身穿戴变更后的羽翼与武器外观图层同步给同地图的其他在线玩家
 func (s *GameSession) broadcastPlayerAppearance() {
-	if s.stage != StageInWorld || s.player == nil || s.scene == nil {
+	if s.stage != StageInWorld || s.player == nil {
 		return
 	}
 	snap, ok := s.snapshotFromPlayer()
-	if !ok {
+	if !ok || snap.MapID <= 0 {
 		return
 	}
 	GlobalSceneHub.RegisterOrUpdate(s, snap)
 	for _, peer := range GlobalSceneHub.ListOtherSessions(snap.MapID, snap.CharID) {
 		if !peer.isClosed() {
-			sendPlayerAppearanceLayers(peer, snap.CharID, snap.WeaponImageID)
+			sendPlayerAppearanceLayers(peer, snap)
 		}
 	}
 }

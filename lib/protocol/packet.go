@@ -27,6 +27,7 @@ const (
 	OpClientLogin     = 1090 // 客户端标准账号密码登录请求
 	OpQueryLogin      = 1067 // 客户端次级登录或凭据校验请求
 	OpCreateCharacter = 1001 // 客户端请求创建新角色
+	OpChat            = 1004 // 角色多频道聊天消息收发协议
 	OpMovement              = 1005 // 角色大地图行走与坐标同步
 	OpPlayerBaseData        = 1006 // 角色基础核心数据与生命能量下发
 	OpCameraAnchor          = 1010 // 相机锚点、视角聚焦及黑屏解除协议
@@ -68,6 +69,9 @@ const (
 	OpBattleEffect      = 1059 // 战斗伤害、治疗、资源变动与状态飘字协议
 	OpBattleInstant     = 1060 // 战斗开场常驻状态与技能冷却即时同步协议
 	OpSparPacket        = 1157 // 玩家面对面切磋请求与应答协议
+	OpTeamControl       = 1023 // 队伍创建、邀请、申请、离队、移交与跟随控制协议
+	OpTeamRoster        = 1026 // 队伍成员名单全量与增量同步协议
+	OpTeamFollowMove    = 1038 // 队长移动带动跟随队员连锁位移协议
 	OpUITextInjector    = 2500 // UI 界面文本与排版动态注入协议
 )
 

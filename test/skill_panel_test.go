@@ -266,7 +266,7 @@ func TestOpenSkillPanelAndChromePackets(t *testing.T) {
 
 	packets := drainPackets(clientConn, 300*time.Millisecond)
 
-	var foundList16, foundCombat14, foundPet0, foundUIAsset, foundOpenForm, foundChrome2500, foundTable2500 bool
+	var foundList16, foundCombat14, foundUIAsset, foundOpenForm, foundChrome2500, foundTable2500 bool
 	for _, pkt := range packets {
 		switch pkt.OpCode {
 		case protocol.OpSkillPacket:
@@ -283,8 +283,6 @@ func TestOpenSkillPanelAndChromePackets(t *testing.T) {
 					}
 				} else if sub == 14 {
 					foundCombat14 = true
-				} else if sub == 0 {
-					foundPet0 = true
 				}
 			}
 		case protocol.OpMapAssets:
@@ -313,8 +311,8 @@ func TestOpenSkillPanelAndChromePackets(t *testing.T) {
 		}
 	}
 
-	if !foundList16 || !foundCombat14 || !foundPet0 {
-		t.Errorf("技能列表封包缺失: 16=%v, 14=%v, 0=%v", foundList16, foundCombat14, foundPet0)
+	if !foundList16 || !foundCombat14 {
+		t.Errorf("技能列表封包缺失: 16=%v, 14=%v", foundList16, foundCombat14)
 	}
 	if !foundUIAsset || !foundOpenForm {
 		t.Errorf("Form 187 UI下发或打开封包缺失: asset=%v, open=%v", foundUIAsset, foundOpenForm)

@@ -90,11 +90,35 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	p.Wealth.ReserveCoins = rec.ReserveCoins
 	p.Wealth.ImmortalCrystals = rec.ImmortalCrystals
 	p.Revision = rec.Revision
+	p.Team = TeamInfo{}
+
+	if p.BagExpandCount < 0 {
+		p.BagExpandCount = 0
+	} else if p.BagExpandCount > MaxBagExpandCount {
+		p.BagExpandCount = MaxBagExpandCount
+	}
+	if p.MaterialExpandCount < 0 {
+		p.MaterialExpandCount = 0
+	} else if p.MaterialExpandCount > MaxMaterialExpandCount {
+		p.MaterialExpandCount = MaxMaterialExpandCount
+	}
+	expectedCap := (DefaultBagRows + int16(p.BagExpandCount)) * BagSlotsPerRow
 
 	if p.Bag == nil {
-		p.Bag = NewInventory("随身背包", 40)
-	} else if p.Bag.Slots == nil {
-		p.Bag.Slots = make(map[int16]*Item)
+		p.Bag = NewInventory("随身背包", expectedCap)
+	} else {
+		if p.Bag.Slots == nil {
+			p.Bag.Slots = make(map[int16]*Item)
+		}
+		maxSlot := int16(0)
+		for slot := range p.Bag.Slots {
+			if slot > maxSlot {
+				maxSlot = slot
+			}
+		}
+		if p.Bag.Capacity < expectedCap || (p.BagExpandCount == 0 && p.Bag.Capacity == 40 && maxSlot <= expectedCap) {
+			p.Bag.Capacity = expectedCap
+		}
 	}
 	if p.Equipment == nil {
 		p.Equipment = NewInventory("已穿装备", 16)
@@ -132,6 +156,50 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 
 	p.RegisterModifier(p.Equipment)
 	p.RegisterModifier(p.EssenceSlot)
+
+	// 同步模板配置并在读档阶段自动卸载不满足当前等级或门派要求的旧存档装备
+	if p.Equipment != nil && p.Bag != nil {
+		var invalidSlots []int16
+		p.Equipment.mu.RLock()
+		for slot, it := range p.Equipment.Slots {
+			if it == nil {
+				continue
+			}
+			it.SyncMetaFromTemplate()
+			if !it.CanAppraise() {
+				it.IsIdentified = false
+				it.Qualifications = nil
+			}
+			if err := p.ValidateEquipRequirements(it); err != nil {
+				invalidSlots = append(invalidSlots, slot)
+			}
+		}
+		p.Equipment.mu.RUnlock()
+
+		for _, slot := range invalidSlots {
+			p.Equipment.mu.Lock()
+			it := p.Equipment.Slots[slot]
+			delete(p.Equipment.Slots, slot)
+			p.Equipment.mu.Unlock()
+			if it != nil {
+				_, _ = p.AddBagItem(it)
+			}
+		}
+	}
+	if p.Bag != nil {
+		p.Bag.mu.RLock()
+		for _, it := range p.Bag.Slots {
+			if it != nil && it.Type == ItemTypeEquip {
+				it.SyncMetaFromTemplate()
+				if !it.CanAppraise() {
+					it.IsIdentified = false
+					it.Qualifications = nil
+				}
+			}
+		}
+		p.Bag.mu.RUnlock()
+	}
+
 	p.RecalculateStats()
 
 	return p, nil

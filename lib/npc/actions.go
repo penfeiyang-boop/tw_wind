@@ -17,6 +17,7 @@ type SessionBridge interface {
 	SyncExperience()
 	SavePlayer() error
 	StartTrialBattle(npc *Definition) bool
+	OpenForgeWorkshop(npc *Definition) bool
 }
 
 // PlayerBridge 隔离玩家实体细节，提供交互所需的核心数据读写接口
@@ -443,7 +444,9 @@ func (h *RewardActionHandler) OnConfirm(ctx *ActionContext) error {
 	if reward.CrystalReward > 0 {
 		ctx.Player.AddCrystals(reward.CrystalReward)
 	}
-	ctx.Player.RecordDailyRewardClaim(ctx.NPC.ID)
+	if reward.MaxDailyClaims > 0 {
+		ctx.Player.RecordDailyRewardClaim(ctx.NPC.ID)
+	}
 	ctx.Session.SyncExperience()
 	ctx.Session.SyncWealth()
 
@@ -570,6 +573,45 @@ func (h *ForgeActionHandler) OnClick(ctx *ActionContext) error {
 
 	prompt := fmt.Sprintf("连成大师：老夫可为你神铸升级身上穿戴的【%s】(当前 +%d)！是否消耗 50 仙晶进行强化升级？", gear.Name, gear.EnhanceLevel)
 	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
+}
+
+// CraftMasterActionHandler 长安天工铸造师交互处理器（装备品质提升与升级工坊）
+type CraftMasterActionHandler struct {
+	BaseHandler
+}
+
+// NewCraftMasterActionHandler 创建天工铸造师交互处理器
+func NewCraftMasterActionHandler() *CraftMasterActionHandler {
+	return &CraftMasterActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+// OnClick 响应点击天工铸造师，优先打开 Form 187 锻造工坊界面，无客户端界面时回退确认框
+func (h *CraftMasterActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+
+	if ctx.Session.OpenForgeWorkshop(ctx.NPC) {
+		return nil
+	}
+
+	gear, ok := ctx.Player.GetFirstGear()
+	if !ok || gear == nil {
+		prompt := "天工铸造师：少侠尚未穿戴装备。请先购买凡品装备穿戴，或前往城中锻造工坊开启打造！"
+		return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
+	}
+
+	prompt := fmt.Sprintf("天工铸造师：可为【%s】(+%d) 提升品质或强化升阶，请在锻造界面中选择操作。", gear.Name, gear.EnhanceLevel)
+	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
+}
+
+// OnConfirm 兼容测试或简易客户端确认，在回退流程下尝试打开锻造工坊或提示前往界面操作
+func (h *CraftMasterActionHandler) OnConfirm(ctx *ActionContext) error {
+	if ctx.Session.OpenForgeWorkshop(ctx.NPC) {
+		return nil
+	}
+	ctx.Session.SendNotice("请在长安天工铸造师锻造界面中选择提升品质、强化升级或升阶等级！")
+	return nil
 }
 
 // OnConfirm 扣除 50 仙晶并强化装备属性与战力

@@ -95,16 +95,6 @@ func TestCharacterSlotsAndPersistence(t *testing.T) {
 	}
 	p0.Equipment.Slots[int16(app.EquipSlotWeapon)] = weapon
 
-	// 录入专属宠物
-	pet, err := app.NewStarterPet(40111, "镇帮猛野猪")
-	if err != nil {
-		t.Fatalf("创建新手宠物失败: %v", err)
-	}
-	pet.Level = 25
-	pet.RecalculateStats()
-	p0.Pets = append(p0.Pets, pet)
-	p0.ActivePet = pet
-
 	// 重新计算全维度战斗数值
 	p0.RecalculateStats()
 	statsBeforeSave := p0.TotalStats
@@ -191,9 +181,6 @@ func TestCharacterSlotsAndPersistence(t *testing.T) {
 	}
 	if restoredPlayer.TotalStats.PhysAtk != statsBeforeSave.PhysAtk {
 		t.Errorf("战斗物理攻击力未准确还原: 原值 %d, 还原值 %d", statsBeforeSave.PhysAtk, restoredPlayer.TotalStats.PhysAtk)
-	}
-	if len(restoredPlayer.Pets) == 0 || restoredPlayer.Pets[0].Name != "镇帮猛野猪" {
-		t.Errorf("宠物列表未准确还原")
 	}
 
 	// 删除槽位 1 角色，验证槽位正常释放

@@ -73,19 +73,22 @@ var nextGameSessionID uint64
 
 // GameSession 代表单个 TCP 长连接会话，维持玩家即时状态机与数据交互
 type GameSession struct {
-	id         uint64
-	conn       net.Conn
-	stage      SessionStage
-	accountID  int64
-	username   string
-	player     *Player
-	scene      *tw_map.MapScene
-	sceneReady bool
-	mu         sync.Mutex
-	writeMu    sync.Mutex
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	closeDone  chan struct{}
+	id                uint64
+	conn              net.Conn
+	stage             SessionStage
+	accountID         int64
+	accountStatus     int8
+	username          string
+	player            *Player
+	scene             *tw_map.MapScene
+	sceneReady        bool
+	mu                sync.Mutex
+	writeMu           sync.Mutex
+	closed            atomic.Bool
+	closeOnce         sync.Once
+	closeDone         chan struct{}
+	lastWorldChatAt   time.Time
+	mutedChatChannels map[int16]bool
 
 	skillPageOpen     bool
 	skillListPage     int
@@ -93,6 +96,13 @@ type GameSession struct {
 	skillDetailOpen   bool
 	skillDetailRow    int
 	activeToggleSkill string
+
+	forgePageOpen   bool
+	forgeTab        int
+	forgePage       int
+	forgeDetailOpen bool
+	forgeTargetID   int64
+	forgeNPCID      int32
 
 	battle                      *BattleSession
 	suppressNextBattleMapReload bool
@@ -120,6 +130,13 @@ func (s *GameSession) SetStageForTest(stage SessionStage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stage = stage
+}
+
+// SetSceneForTest 设置测试会话当前所处地图场景实体
+func (s *GameSession) SetSceneForTest(scene *tw_map.MapScene) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scene = scene
 }
 
 // IsInBattle 判断当前会话是否正处于有效回合制战斗中
@@ -214,6 +231,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpCreateCharacter:
 		s.handleCreateCharacter(pkt)
 
+	case protocol.OpChat:
+		s.handleChatPacket(pkt)
+
 	case protocol.OpSelectCharacter:
 		s.handleSelectCharacter(pkt)
 
@@ -271,10 +291,11 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpSparPacket:
 		s.handleSparPacket(pkt)
 
+	case protocol.OpTeamControl:
+		s.handleTeamPacket(pkt)
+
 	case protocol.OpPetData, protocol.OpPetControl:
-		s.mu.Lock()
-		s.sendPlayerPets()
-		s.mu.Unlock()
+		// 宠物系统暂未开放，忽略客户端宠物请求且不下发占位宠物数据
 
 	case protocol.OpMallPacket:
 		s.handleMallPacket(pkt)
@@ -354,6 +375,7 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 	}
 
 	s.accountID = acc.AccountID
+	s.accountStatus = acc.Status
 	s.username = acc.Username
 	s.stage = StageRoleSelect
 
@@ -617,9 +639,6 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	// 下发角色基础外观与武器手持图层（OpCode 1603）
 	s.sendPlayerAppearance()
 
-	// 下发默认参战灵宠列表与属性详情（OpCode 1130 / 1127）
-	s.sendPlayerPets()
-
 	// 确认并同步初始站位坐标（OpCode 1005）
 	s.sendMovement(player.CharID, player.X, player.Y, scene.MapID)
 
@@ -664,10 +683,10 @@ func (s *GameSession) sendPlayerAppearance() {
 	}
 	charID := s.player.CharID
 
-	// 羽翼动态外显图层
-	_ = s.SendPacket(newPlayerWingAppearancePacket(charID))
+	// 先下发羽翼外显图层（未穿戴时下发恢复地面姿态包），再挂载武器手持图层
+	wingEquipped, wingMainID, wingMirrorID, wingAccentID := resolvePlayerWingAppearance(s.player)
+	_ = s.SendPacket(newPlayerWingAppearancePacket(charID, wingEquipped, wingMainID, wingMirrorID, wingAccentID))
 
-	// 武器外观图层：已穿戴武器时下发外显，未穿戴武器时下发 0 移除手持模型
 	weaponImageID := int32(0)
 	if s.player.Equipment != nil {
 		s.player.Equipment.mu.RLock()
@@ -701,7 +720,7 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 	resp.AddByte(p.SectCode)
 	resp.AddInt(0)
 	resp.AddShort(p.SectID)
-	resp.AddShort(0)
+	resp.AddShort(p.BagExpandCode())
 	resp.AddInt(p.HP)
 	resp.AddInt(p.TotalStats.MaxHP)
 	resp.AddInt(p.MP)
@@ -732,7 +751,7 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 	resp.AddInt(clampInt64ToInt32(p.Wealth.ReserveCoins))
 	resp.AddByte(0)
 	resp.AddString("")
-	resp.AddShort(120)
+	resp.AddShort(125)
 	resp.AddByte(0)
 	resp.AddInt(0)
 	resp.AddByte(0)
@@ -771,45 +790,62 @@ func (s *GameSession) sendMovementCorrection(charID int32, x, y int16, mapID int
 
 // handleMovement 校验并处理角色大地图行走与碰撞
 func (s *GameSession) handleMovement(pkt *protocol.Packet) {
+	var (
+		charID      int32
+		mapID       int32
+		oldX, oldY  int16
+		targetX     int16
+		targetY     int16
+		moved       bool
+		portalHit   bool
+		portalMapID int32
+		portalX     int16
+		portalY     int16
+	)
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.stage != StageInWorld || s.player == nil || s.scene == nil {
-		return
-	}
-	if s.battle != nil && s.battle.active {
+	if s.stage != StageInWorld || s.player == nil || s.scene == nil || (s.battle != nil && s.battle.active) || len(pkt.Elements) < 5 {
+		s.mu.Unlock()
 		return
 	}
 
-	if len(pkt.Elements) < 5 {
+	var okX, okY bool
+	targetX, okX = pkt.GetShort(3)
+	targetY, okY = pkt.GetShort(4)
+	if !okX || !okY || s.scene.IsObstacle(targetX, targetY) {
+		s.mu.Unlock()
 		return
 	}
 
-	targetX, okX := pkt.GetShort(3)
-	targetY, okY := pkt.GetShort(4)
-	if !okX || !okY {
-		return
-	}
-
-	// 物理碰撞校验：不可向障碍硬岩或绝境迈进
-	if s.scene.IsObstacle(targetX, targetY) {
-		return
-	}
-
-	oldX, oldY := s.player.X, s.player.Y
+	charID = s.player.CharID
+	mapID = s.scene.MapID
+	oldX, oldY = s.player.X, s.player.Y
 	s.player.X = targetX
 	s.player.Y = targetY
 
-	// 检查是否踩中传送门跳点
 	if portal, ok := s.scene.GetPortal(targetX, targetY); ok {
 		log.Printf("[GameDispatcher] 玩家 %s 触动传送阵 [%s] -> 地图 %d (%d, %d)",
 			s.player.Name, portal.PortalName, portal.TargetMapID, portal.TargetX, portal.TargetY)
-		s.switchMap(portal.TargetMapID, portal.TargetX, portal.TargetY)
+		if s.switchMap(portal.TargetMapID, portal.TargetX, portal.TargetY) {
+			portalHit = true
+			portalMapID = portal.TargetMapID
+			portalX = portal.TargetX
+			portalY = portal.TargetY
+		}
+	} else {
+		s.sendMovement(charID, targetX, targetY, mapID)
+		s.broadcastSceneMovement(mapID, charID, oldX, oldY, targetX, targetY)
+		moved = true
+	}
+	s.mu.Unlock()
+
+	if portalHit {
+		s.leadTeamThroughPortal(charID, portalMapID, portalX, portalY)
 		return
 	}
-
-	s.sendMovement(s.player.CharID, targetX, targetY, s.scene.MapID)
-	s.broadcastSceneMovement(s.scene.MapID, s.player.CharID, oldX, oldY, targetX, targetY)
+	if moved {
+		s.leadTeamFollow(charID, mapID, oldX, oldY, targetX, targetY)
+	}
 }
 
 // switchMap 执行角色跨场景切图转场
@@ -844,9 +880,9 @@ func (s *GameSession) switchMap(targetMapID int32, targetX, targetY int16) bool 
 // handleCameraAnchor 处理客户端镜头定位请求、场景瓦片加载完成回调与传送阵踏入（OpCode 1010）
 func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
 		return
 	}
 
@@ -859,6 +895,7 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 
 	if subCmd == 105 {
 		if s.sceneReady {
+			s.mu.Unlock()
 			return
 		}
 		s.sceneReady = true
@@ -868,11 +905,11 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		s.sendMapNPCs()
 		s.sendPlayerEquips()
 		s.sendPlayerAppearance()
-		s.sendPlayerPets()
 		s.sendCharacterAttributesPanel()
 		s.sendCharacterSkillList()
 		s.syncExistingScenePlayersToSelf()
 		s.SendSystemNotice("恭迎仙友降临天问修真仙境！世间万安！")
+		s.mu.Unlock()
 		return
 	}
 
@@ -888,15 +925,22 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 			targetX, targetY = 8, 8
 		}
 		log.Printf("[GameDispatcher] 玩家 %s 踏入传送光阵 (SubCmd 130) -> 目标地图: %d", s.player.Name, targetMapID)
-		s.switchMap(targetMapID, targetX, targetY)
+		charID := s.player.CharID
+		switched := s.switchMap(targetMapID, targetX, targetY)
+		s.mu.Unlock()
+		if switched {
+			s.leadTeamThroughPortal(charID, targetMapID, targetX, targetY)
+		}
 		return
 	}
 
-	if subCmd == 137 || subCmd == 105 {
+	if subCmd == 137 {
+		s.mu.Unlock()
 		return
 	}
 
 	s.sendCameraAnchor(subCmd)
+	s.mu.Unlock()
 }
 
 // sendCameraAnchor 确认并同步玩家相机镜头锚点，消除黑屏并释放操控锁（OpCode 1010）
@@ -983,6 +1027,21 @@ func (s *GameSession) sendMapPortals() {
 func (s *GameSession) handleAnnouncementQuery(pkt *protocol.Packet) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if channel, enabled, ok := parseChatChannelToggle(pkt); ok {
+		if s.mutedChatChannels == nil {
+			s.mutedChatChannels = make(map[int16]bool)
+		}
+		if enabled {
+			delete(s.mutedChatChannels, channel)
+		} else {
+			s.mutedChatChannels[channel] = true
+		}
+		if channel == chatChannelWorld && s.player != nil {
+			s.player.Config.ReceiveWorldChat = enabled
+		}
+		return
+	}
 
 	if len(pkt.Elements) == 3 {
 		if subCmd, ok := pkt.GetInteger(0); ok && subCmd == 1 {
@@ -1312,10 +1371,14 @@ func (s *GameSession) Close() {
 		s.stage = StageClosed
 
 		var activeSpar *SparBattle
+		var activeTeamBattle *TeamBattle
 		if s.battle != nil {
 			s.battle.stopAutoTurnTimer()
 			if s.battle.spar != nil {
 				activeSpar = s.battle.spar
+			}
+			if s.battle.team != nil {
+				activeTeamBattle = s.battle.team
 			}
 		}
 		s.mu.Unlock()
@@ -1323,14 +1386,20 @@ func (s *GameSession) Close() {
 		if activeSpar != nil {
 			activeSpar.HandleDisconnect(s)
 		}
+		if activeTeamBattle != nil {
+			activeTeamBattle.HandleDisconnect(s)
+		}
 
 		var charID int32
+		var charName string
 		var accountID int64
 		var playerRef *Player
 		s.mu.Lock()
 		accountID = s.accountID
 		if s.player != nil {
 			charID = s.player.CharID
+			charName = s.player.Name
+			s.player.Team = TeamInfo{}
 			playerRef = s.player
 			if accountID > 0 && GlobalStore != nil {
 				if err := s.SavePlayer(); err != nil {
@@ -1346,6 +1415,7 @@ func (s *GameSession) Close() {
 			OnlinePlayers.UnregisterSession(accountID, s, playerRef)
 		}
 		if charID > 0 {
+			s.broadcastTeamLeave(charID, charName)
 			npc.ClearPending(charID)
 			GlobalSparHub.ClearCharacter(charID)
 			leftMapID, peers := GlobalSceneHub.Unregister(s, charID)
@@ -1500,7 +1570,7 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	pkt.AddShort(0)                        // 宝石与特效标记
 	pkt.AddInt(0)                          // 锁定或有效期
 	pkt.AddInt(int32(item.RequiredLevel))  // 穿戴需求等级
-	pkt.AddInt(item.TemplateID)            // 道具模板编号与外显图标
+	pkt.AddInt(config.ClientPrototypeID(item.TemplateID, item.Quality))
 	pkt.AddString(item.Name)               // 物品名称
 	pkt.AddShort(int16(item.RequiredSect)) // 门派限制代码
 	pkt.AddShort(0)                        // 打造属性
@@ -1547,11 +1617,13 @@ func (s *GameSession) sendPlayerEquips() {
 // handleItemDetail 处理客户端查看装备或道具属性详情协议（OpCode 1032）
 func (s *GameSession) handleItemDetail(pkt *protocol.Packet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
 		return
 	}
+	player := s.player
+	s.mu.Unlock()
+
 	if len(pkt.Elements) < 2 {
 		return
 	}
@@ -1561,24 +1633,7 @@ func (s *GameSession) handleItemDetail(pkt *protocol.Packet) {
 	}
 	itemID := int32(rawID)
 
-	var protoID int32
-	var desc string
-
-	item, _, _, found := s.player.FindItem(int64(itemID))
-	if found && item != nil {
-		protoID = item.TemplateID
-		if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok {
-			desc = tpl.FormatDetailDescription(item.EnhanceLevel, item.Durability)
-		} else {
-			desc = formatItemFallback(item)
-		}
-	} else if tpl, ok := config.GetEquipmentTemplate(itemID); ok {
-		protoID = tpl.TemplateID
-		desc = tpl.FormatDetailDescription(0, tpl.MaxDurability)
-	} else {
-		protoID = itemID
-		desc = formatUnknownItem(itemID)
-	}
+	protoID, desc := resolveItemDetail(player, itemID)
 
 	resPkt := protocol.NewPacket(protocol.OpItemDetail)
 	resPkt.AddByte(1)
@@ -1587,7 +1642,40 @@ func (s *GameSession) handleItemDetail(pkt *protocol.Packet) {
 	_ = s.SendPacket(resPkt)
 }
 
-// handleInventoryAction 处理客户端穿戴、卸下与整理背包操作协议（OpCode 1009）
+func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
+	if viewer != nil {
+		if protoID, desc, ok := viewer.FormatItemDetailByInstanceID(int64(itemID)); ok {
+			return protoID, desc
+		}
+	}
+	if protoID, desc, ok := OnlinePlayers.FindItemDetailByInstanceID(int64(itemID)); ok {
+		return protoID, desc
+	}
+	if protoID, desc, ok := GlobalSceneHub.FindItemDetailByInstanceID(int64(itemID)); ok {
+		return protoID, desc
+	}
+	if protoID, desc, ok := GlobalChatItemLinks.Lookup(itemID); ok {
+		return protoID, desc
+	}
+	if viewer != nil {
+		if protoID, desc, ok := viewer.FormatItemDetailByTemplateID(itemID); ok {
+			return protoID, desc
+		}
+	}
+	if tpl, ok := config.GetEquipmentTemplate(itemID); ok {
+		qTier := config.ParseQualityTier(tpl.Quality)
+		if itemID >= 10000000 {
+			digit := int8((itemID / 10000) % 10)
+			if digit >= 5 && digit <= 9 {
+				qTier = digit - 4
+			}
+		}
+		return config.ClientPrototypeID(tpl.TemplateID, qTier), tpl.FormatDetailDescriptionFull(qTier, 0, tpl.MaxDurability, false, nil)
+	}
+	return itemID, formatUnknownItem(itemID)
+}
+
+// handleInventoryAction 处理客户端穿戴、卸下、丢弃、移动与整理背包操作协议（OpCode 1009）
 func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1605,6 +1693,14 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 	subCmd := int16(subCmdVal)
 
 	switch subCmd {
+	case 3:
+		// 客户端丢弃随身背包物品（SubCmd 3: [Short 3, Int instanceID]）
+		instanceIDVal, ok := pkt.GetInteger(1)
+		if !ok {
+			return
+		}
+		s.handleDropBagItem(int64(instanceIDVal))
+
 	case 4, 5:
 		instanceIDVal, ok := pkt.GetInteger(1)
 		if !ok {
@@ -1654,6 +1750,16 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 		// 客户端整理随身背包（SubCmd 56: [Short 56, Byte 1]）
 		s.handleOrganizeBag()
 
+	case 61:
+		// 客户端请求背包扩容（SubCmd 61: [Short 61, Byte bagTabType]）
+		bagTabType := BagTabMain
+		if len(pkt.Elements) >= 2 {
+			if v, ok := pkt.GetInteger(1); ok {
+				bagTabType = int8(v)
+			}
+		}
+		s.handleExpandBag(bagTabType)
+
 	default:
 		log.Printf("[GameDispatcher] 收到背包操作码 1009 未知子指令: %d (元素数: %d, 详情: %+v)", subCmd, len(pkt.Elements), pkt)
 	}
@@ -1678,7 +1784,7 @@ func (s *GameSession) handleEquipItem(instanceID int64) {
 		s.sendItemSyncPacket(oldItem, 0, gridSlot)
 	}
 
-	if equippedItem.Slot == EquipSlotWeapon {
+	if equippedItem.Slot == EquipSlotWeapon || equippedItem.Slot == EquipSlotWing {
 		s.sendPlayerAppearance()
 		s.broadcastPlayerAppearance()
 	}
@@ -1712,7 +1818,7 @@ func (s *GameSession) handleUnequipItem(slot int8, instanceID int64) {
 	ackPkt.AddInt(int32(unequippedItem.InstanceID))
 	_ = s.SendPacket(ackPkt)
 
-	if unequippedItem.Slot == EquipSlotWeapon {
+	if unequippedItem.Slot == EquipSlotWeapon || unequippedItem.Slot == EquipSlotWing {
 		s.sendPlayerAppearance()
 		s.broadcastPlayerAppearance()
 	}
@@ -1721,6 +1827,65 @@ func (s *GameSession) handleUnequipItem(slot int8, instanceID int64) {
 	_ = s.SavePlayer()
 
 	s.SendSystemNotice(fmt.Sprintf("已卸下【%s】放回随身背包", unequippedItem.Name))
+}
+
+// handleDropBagItem 执行从随身背包丢弃整格物品的业务逻辑，并下发 OpCode 1009 SubCmd 3 回执刷新客户端
+func (s *GameSession) handleDropBagItem(instanceID int64) {
+	droppedItem, _, err := s.player.RemoveBagItem(instanceID)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		return
+	}
+
+	if s.forgeTargetID == droppedItem.InstanceID || int32(s.forgeTargetID) == int32(droppedItem.InstanceID) {
+		s.forgeTargetID = 0
+	}
+
+	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+	ackPkt.AddShort(3)
+	ackPkt.AddInt(int32(droppedItem.InstanceID))
+	_ = s.SendPacket(ackPkt)
+
+	_ = s.SavePlayer()
+	s.SendSystemNotice(fmt.Sprintf("已丢弃【%s】", droppedItem.Name))
+	log.Printf("[GameDispatcher] 玩家 %s 丢弃随身背包物品: %s (ID %d)", s.player.Name, droppedItem.Name, droppedItem.InstanceID)
+}
+
+// sendBagCapacityAndWealthSync 向客户端同步背包扩容编码及最新仙晶银两余额（OpCode 1017）
+func (s *GameSession) sendBagCapacityAndWealthSync() {
+	if s.player == nil {
+		return
+	}
+	pkt := protocol.NewPacket(protocol.OpPlayerWealth)
+	pkt.AddByte(0)
+	pkt.AddInt(s.player.CharID)
+	pkt.AddInt(4)
+	pkt.AddInt(9)
+	pkt.AddInt(int32(s.player.BagExpandCode()))
+	pkt.AddInt(15)
+	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.SilverCoins))
+	pkt.AddInt(40)
+	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.ReserveCoins))
+	pkt.AddInt(17)
+	pkt.AddInt(s.player.Wealth.ImmortalCrystals)
+	_ = s.SendPacket(pkt)
+}
+
+// handleExpandBag 处理背包页签扩容请求，扣除对应仙晶并刷新客户端背包容量与仙晶显示
+func (s *GameSession) handleExpandBag(bagTabType int8) {
+	if s.player == nil {
+		return
+	}
+	cost, newCap, tabName, err := s.player.ExpandBagTab(bagTabType)
+	s.sendBagCapacityAndWealthSync()
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		return
+	}
+
+	_ = s.SavePlayer()
+	s.SendSystemNotice(fmt.Sprintf("%s扩容成功！消耗 %d 仙晶，当前容量 %d 格。", tabName, cost, newCap))
+	log.Printf("[GameDispatcher] 玩家 %s 扩容%s成功: 页签=%d, 消耗仙晶=%d, 新容量=%d, 编码=%d", s.player.Name, tabName, bagTabType, cost, newCap, s.player.BagExpandCode())
 }
 
 // handleOrganizeBag 执行随身背包紧凑重排，并向客户端下发每个道具的全新槽位（OpCode 1009 SubCmd 56）
@@ -1742,31 +1907,46 @@ func (s *GameSession) handleOrganizeBag() {
 }
 
 func formatItemFallback(item *Item) string {
+	colorTag := config.QualityColorTag(item.Quality)
+	qualityName := config.QualityTierName(item.Quality)
 	lines := []string{
 		item.Name,
 		"*9位置：*0" + EquipSlotName(item.Slot),
-		"*9品质：*5仙品",
+		"*9品质：" + colorTag + qualityName,
 		fmt.Sprintf("*9等级：*0%d", item.RequiredLevel),
 		fmt.Sprintf("*9耐久：*0%d/%d", item.Durability, item.MaxDurability),
 	}
 	stats := item.GetTotalStats()
-	if stats.PhysAtk > 0 {
-		lines = append(lines, fmt.Sprintf("*9属性：*3物攻 +%d", stats.PhysAtk))
+	attrAdded := false
+	addStatLine := func(label string, val int32) {
+		if val <= 0 {
+			return
+		}
+		if !attrAdded {
+			lines = append(lines, fmt.Sprintf("*9属性：*3%s +%d", label, val))
+			attrAdded = true
+		} else {
+			lines = append(lines, fmt.Sprintf("　　　*3%s +%d", label, val))
+		}
 	}
-	if stats.MagAtk > 0 {
-		lines = append(lines, fmt.Sprintf("*9属性：*3法攻 +%d", stats.MagAtk))
-	}
-	if stats.PhysDef > 0 {
-		lines = append(lines, fmt.Sprintf("　　　*3物防 +%d", stats.PhysDef))
-	}
-	if stats.MagDef > 0 {
-		lines = append(lines, fmt.Sprintf("　　　*3法防 +%d", stats.MagDef))
-	}
-	if stats.MaxHP > 0 {
-		lines = append(lines, fmt.Sprintf("　　　*3气血 +%d", stats.MaxHP))
-	}
-	if stats.Speed > 0 {
-		lines = append(lines, fmt.Sprintf("　　　*3速度 +%d", stats.Speed))
+	addStatLine("攻击", stats.PhysAtk)
+	addStatLine("法攻", stats.MagAtk)
+	addStatLine("物防", stats.PhysDef)
+	addStatLine("法防", stats.MagDef)
+	addStatLine("气血", stats.MaxHP)
+	addStatLine("速度", int32(stats.Speed))
+	if item.CanAppraise() {
+		if !item.IsIdentified {
+			lines = append(lines, "*9资质：*0未鉴定")
+		} else if len(item.Qualifications) > 0 {
+			for i, q := range item.Qualifications {
+				prefix := "　　　"
+				if i == 0 {
+					prefix = "*9资质："
+				}
+				lines = append(lines, fmt.Sprintf("%s*6%s %s +%d%%", prefix, q.StatName, q.TierName, q.Percent))
+			}
+		}
 	}
 	lines = append(lines, "*9描述：*0蕴含玄奇道韵的修真异宝")
 	return strings.Join(lines, "_")
@@ -1869,6 +2049,7 @@ func (s *GameSession) SyncVitals() {
 	pkt.AddInt(13)
 	pkt.AddInt(p.TotalStats.MaxMP)
 	_ = s.SendPacket(pkt)
+	s.broadcastTeamVitals(p.CharID, pkt)
 }
 
 // SyncExperience 实现 npc.SessionBridge 接口，同步角色经验与等级（OpCode 1017）

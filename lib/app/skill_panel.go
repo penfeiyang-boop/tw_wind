@@ -238,15 +238,6 @@ func (s *GameSession) sendCharacterSkillList() {
 			appendSkill(pkt14, rec)
 		}
 		_ = s.SendPacket(pkt14)
-
-		// 1103 SubCmd 0 宠物招式快捷栏
-		pkt0 := protocol.NewPacket(protocol.OpSkillPacket)
-		pkt0.AddByte(0)
-		pkt0.AddByte(int8(len(records)))
-		for _, rec := range records {
-			appendSkill(pkt0, rec)
-		}
-		_ = s.SendPacket(pkt0)
 	}
 }
 
@@ -293,6 +284,8 @@ func (s *GameSession) sendSkillListChrome() {
 // openSkillPage 打开 Form 187 技能面板
 func (s *GameSession) openSkillPage() {
 	s.ensureCharacterSkills()
+	s.forgePageOpen = false
+	s.forgeDetailOpen = false
 	s.skillListTab = 0
 	s.skillListPage = 0
 	s.skillPageOpen = true
@@ -762,8 +755,24 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 	}
 
 	if subCmd == 5 {
+		if resourceID == ForgeFormID || resourceID == ForgeFormBase {
+			s.forgePageOpen = false
+			s.forgeDetailOpen = false
+			s.forgeTargetID = 0
+			return
+		}
 		s.skillPageOpen = false
 		s.skillDetailOpen = false
+		return
+	}
+
+	if resourceID == SkillMenuResource {
+		s.openSkillPage()
+		return
+	}
+
+	if isForgeFormResource(resourceID) || (s.forgePageOpen && !isSkillPageResource(resourceID)) {
+		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 		return
 	}
 
@@ -773,11 +782,6 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 			return
 		}
 		s.closeSkillPage()
-		return
-	}
-
-	if resourceID == SkillMenuResource {
-		s.openSkillPage()
 		return
 	}
 

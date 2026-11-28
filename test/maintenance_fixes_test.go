@@ -191,14 +191,10 @@ func TestShopOverflowMaxBuyAndConsumableDelivery(t *testing.T) {
 		{ID: 70002, Name: "木桩", Level: 1, HP: 5000, MaxHP: 5000, PhysAtk: 10},
 	})
 
-	petCmd := protocol.NewPacket(protocol.OpBattleCommand).
-		AddInt(1).AddByte(1).AddInt(50001).AddInt(2).AddInt(70002).AddInt(4).AddInt(0).AddInt(0).AddByte(1).AddInt(0)
-
 	player.HP = 200
 	fakeUse := protocol.NewPacket(protocol.OpBattleCommand).
 		AddByte(1).AddByte(1).AddInt(100).AddByte(3).AddInt(player.CharID).AddInt(999999).AddByte(0)
 	session.Dispatch(fakeUse)
-	session.Dispatch(petCmd)
 	if player.HP != 164 {
 		t.Fatalf("背包无对应药品时使用道具不应回复气血（回合仅受敌方36点保底伤害）: got=%d want=164", player.HP)
 	}
@@ -212,7 +208,6 @@ func TestShopOverflowMaxBuyAndConsumableDelivery(t *testing.T) {
 	realUse := protocol.NewPacket(protocol.OpBattleCommand).
 		AddByte(1).AddByte(2).AddInt(100).AddByte(3).AddInt(player.CharID).AddInt(int32(potion.InstanceID)).AddByte(0)
 	session.Dispatch(realUse)
-	session.Dispatch(petCmd)
 	wantHP := hpBefore + 300 - 36
 	if player.HP != wantHP {
 		t.Fatalf("使用背包金创药后气血变化异常: got=%d want=%d", player.HP, wantHP)
@@ -222,35 +217,76 @@ func TestShopOverflowMaxBuyAndConsumableDelivery(t *testing.T) {
 	}
 }
 
-// TestDailyRewardMaxClaimsAndPersistence 验证每日奖励领取次数上限及跨快照持久化限制
+// TestDailyRewardMaxClaimsAndPersistence 验证福利使者与升级导师支持无限领取，以及限次奖励的当日拦截与持久化限制
 func TestDailyRewardMaxClaimsAndPersistence(t *testing.T) {
 	player := app.NewPlayer(nil, 9201, 0, 9201, "福缘修士", 41, 1, 100411)
 	player.MapID = tw_map.ChanganMapID
 	player.X = 32
 	player.Y = 20
 	player.Wealth.ImmortalCrystals = 0
+	player.Wealth.SilverCoins = 0
+	initialExp := player.Exp
 
 	bridge := newMockSessionBridge(player)
 
-	if err := npc.DispatchClick(bridge, 70029, 1); err != nil {
-		t.Fatalf("首次点击福利使者失败: %v", err)
+	// 福利使者（NPC 70029）支持同日无限次点击与领取
+	for i := 1; i <= 3; i++ {
+		if err := npc.DispatchClick(bridge, 70029, 1); err != nil {
+			t.Fatalf("第 %d 次点击福利使者失败: %v", i, err)
+		}
+		if err := npc.DispatchConfirm(bridge, 70029); err != nil {
+			t.Fatalf("第 %d 次领取福利使者奖励失败: %v", i, err)
+		}
 	}
-	if err := npc.DispatchConfirm(bridge, 70029); err != nil {
-		t.Fatalf("首次领取每日福利失败: %v", err)
-	}
-	if player.Wealth.ImmortalCrystals != 1000 {
-		t.Fatalf("首次领取仙晶异常: got=%d want=1000", player.Wealth.ImmortalCrystals)
-	}
-
-	// 同日二次领取应被拦截
-	if err := npc.DispatchConfirm(bridge, 70029); err != nil {
-		t.Fatalf("二次领取调用返回意外错误: %v", err)
-	}
-	if player.Wealth.ImmortalCrystals != 1000 {
-		t.Fatalf("同日重复领取应当被拦截，实际仙晶: %d", player.Wealth.ImmortalCrystals)
+	if player.Wealth.ImmortalCrystals != 3000 || player.Wealth.SilverCoins != 30000 {
+		t.Fatalf("福利使者 3 次领取累计收益异常: crystals=%d silver=%d", player.Wealth.ImmortalCrystals, player.Wealth.SilverCoins)
 	}
 
-	// 经过持久化快照反序列化还原后仍保留当日已领记录
+	// 升级导师（NPC 70024）支持同日无限次点击与领取
+	player.X = 10
+	player.Y = 48
+	for i := 1; i <= 3; i++ {
+		if err := npc.DispatchClick(bridge, 70024, 1); err != nil {
+			t.Fatalf("第 %d 次点击升级导师失败: %v", i, err)
+		}
+		if err := npc.DispatchConfirm(bridge, 70024); err != nil {
+			t.Fatalf("第 %d 次领取升级导师奖励失败: %v", i, err)
+		}
+	}
+	if player.Wealth.SilverCoins != 37500 {
+		t.Fatalf("升级导师 3 次领取后银两异常: got=%d want=37500", player.Wealth.SilverCoins)
+	}
+	if wantExp := initialExp + 3*5000 + 3*10000000; player.Exp != wantExp {
+		t.Fatalf("升级导师 3 次领取后经验异常: got=%d want=%d", player.Exp, wantExp)
+	}
+
+	// 验证限次奖励规则依然会在同日二次领取及重登后进行拦截
+	limitedNPC := &npc.Definition{
+		ID:       79999,
+		Name:     "限次测试使者",
+		Category: npc.CategoryReward,
+		Reward: &npc.RewardConfig{
+			RewardType:     "每日限次",
+			CrystalReward:  100,
+			MinLevel:       1,
+			MaxDailyClaims: 1,
+		},
+	}
+	handler := npc.NewRewardActionHandler()
+	if err := handler.OnConfirm(&npc.ActionContext{Session: bridge, Player: player, NPC: limitedNPC}); err != nil {
+		t.Fatalf("限次奖励首次领取失败: %v", err)
+	}
+	if player.Wealth.ImmortalCrystals != 3100 {
+		t.Fatalf("限次奖励首次仙晶异常: got=%d want=3100", player.Wealth.ImmortalCrystals)
+	}
+	if err := handler.OnConfirm(&npc.ActionContext{Session: bridge, Player: player, NPC: limitedNPC}); err != nil {
+		t.Fatalf("限次奖励二次领取调用返回意外错误: %v", err)
+	}
+	if player.Wealth.ImmortalCrystals != 3100 {
+		t.Fatalf("同日重复领取限次奖励应当被拦截，实际仙晶: %d", player.Wealth.ImmortalCrystals)
+	}
+
+	// 经过持久化快照反序列化还原后，福利使者与升级导师仍可无限领取，而限次奖励仍被拦截
 	rec, err := player.ToRecord()
 	if err != nil {
 		t.Fatalf("导出玩家快照失败: %v", err)
@@ -260,11 +296,27 @@ func TestDailyRewardMaxClaimsAndPersistence(t *testing.T) {
 		t.Fatalf("还原玩家快照失败: %v", err)
 	}
 	restoredBridge := newMockSessionBridge(restored)
+	restored.X = 32
+	restored.Y = 20
 	if err := npc.DispatchConfirm(restoredBridge, 70029); err != nil {
-		t.Fatalf("还原后重复领取调用返回意外错误: %v", err)
+		t.Fatalf("重登后领取福利使者失败: %v", err)
 	}
-	if restored.Wealth.ImmortalCrystals != 1000 {
-		t.Fatalf("重登还原后同日重复领取应当继续被拦截，实际仙晶: %d", restored.Wealth.ImmortalCrystals)
+	restored.X = 10
+	restored.Y = 48
+	if err := npc.DispatchConfirm(restoredBridge, 70024); err != nil {
+		t.Fatalf("重登后领取升级导师失败: %v", err)
+	}
+	if restored.Wealth.ImmortalCrystals != 4100 || restored.Wealth.SilverCoins != 50000 {
+		t.Fatalf("重登后继续无限领取收益异常: crystals=%d silver=%d", restored.Wealth.ImmortalCrystals, restored.Wealth.SilverCoins)
+	}
+	if wantExp := initialExp + 4*5000 + 4*10000000; restored.Exp != wantExp {
+		t.Fatalf("重登后领取升级导师经验异常: got=%d want=%d", restored.Exp, wantExp)
+	}
+	if err := handler.OnConfirm(&npc.ActionContext{Session: restoredBridge, Player: restored, NPC: limitedNPC}); err != nil {
+		t.Fatalf("还原后重复领取限次奖励调用返回意外错误: %v", err)
+	}
+	if restored.Wealth.ImmortalCrystals != 4100 {
+		t.Fatalf("重登还原后同日重复领取限次奖励应当继续被拦截，实际仙晶: %d", restored.Wealth.ImmortalCrystals)
 	}
 }
 
@@ -316,10 +368,7 @@ func TestBattleRejectsSpoofedLevelAppliesBuffDefAndBlocksMove(t *testing.T) {
 	hpBefore := player.HP
 	spoofCmd := protocol.NewPacket(protocol.OpBattleCommand).
 		AddInt(99).AddByte(1).AddInt(player.CharID).AddInt(1).AddInt(70002).AddInt(4).AddInt(yuJian.ClientID).AddInt(5000).AddByte(1).AddInt(0)
-	petCmd := protocol.NewPacket(protocol.OpBattleCommand).
-		AddInt(1).AddByte(1).AddInt(50001).AddInt(2).AddInt(70002).AddInt(4).AddInt(0).AddInt(0).AddByte(1).AddInt(0)
 	session.Dispatch(spoofCmd)
-	session.Dispatch(petCmd)
 
 	// 验证傀儡受到的反击回合伤害来自 1 级技能，且仙剑护体的减伤使 300 物攻敌人造成的伤害明显低于无减伤基准
 	damageTaken := hpBefore - player.HP

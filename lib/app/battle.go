@@ -14,16 +14,7 @@ import (
 
 const (
 	trialEnemyUnitID         int32 = 70002
-	trialPetUnitID           int32 = 50001
 	trialPlayerModelID       int32 = 100411
-	petModelSourceID         int32 = 312800
-	mountModelSourceID       int32 = 803806
-	trialPetPosition         int16 = 6
-	trialPetHP               int32 = 28888
-	trialPetMP               int32 = 6800
-	trialPetAttackDamage     int32 = 300
-	trialPetAttackMPCost     int32 = 120
-	trialPetAttackName             = "灵龙闪"
 	trialNormalAttackName          = "普通攻击"
 
 	battleNormalEffectCode int32 = 0
@@ -180,7 +171,6 @@ type BattleSession struct {
 	nextEffectKey       int16
 	npcDef              *npc.Definition
 	playerUnitID        int32
-	petUnitID           int32
 	enemyUnitID         int32
 	enemyNPCID          int32
 	enemyName           string
@@ -194,23 +184,9 @@ type BattleSession struct {
 	enemyMaxMP          int32
 	allies              []BattleAllyCombatant
 	enemies             []BattleEnemyCombatant
-	petName             string
-	petLevel            int16
-	petModelID          int32
-	petHP               int32
-	petMaxHP            int32
-	petMP               int32
-	petMaxMP            int32
-	petPhysAtk          int32
-	petMagAtk           int32
-	petPhysDef          int32
-	petMagDef           int32
-	petBuffs            []ActiveBuff
 	playerBuffs         []ActiveBuff
 	pendingPlayerCmd    *BattleCommand
-	pendingPetCmd       *BattleCommand
 	autoPlayerCmd       *BattleCommand
-	autoPetCmd          *BattleCommand
 	autoTurnTimer       *time.Timer
 	turnOpenedAt        time.Time
 	awaitingAck         bool
@@ -222,11 +198,11 @@ type BattleSession struct {
 	hasAutoClientCmd         bool  // 本场战斗是否已收到过客户端自动战斗指令
 	lastAutoClientAction     int32 // 上次自动战斗指令中客户端上传的原始动作类型
 	lastAutoClientSkillID    int32 // 上次自动战斗指令中客户端上传的原始技能ID
-	requirePetCommand        bool
 	cooldowns           map[int32]int32
 	isSpar              bool
 	sparPeerSession     *GameSession
 	spar                *SparBattle
+	team                *TeamBattle
 }
 
 func (b *BattleSession) stopAutoTurnTimer() {
@@ -362,8 +338,6 @@ func (b *BattleSession) addOrRefreshBuff(isAlly bool, targetID int32, buff Activ
 	if isAlly {
 		if targetID == b.playerUnitID {
 			addOrRefreshBuffInSlice(&b.playerBuffs, buff)
-		} else if targetID == b.petUnitID {
-			addOrRefreshBuffInSlice(&b.petBuffs, buff)
 		}
 		for i := range b.allies {
 			if b.allies[i].ID == targetID {
@@ -450,8 +424,6 @@ func (b *BattleSession) getDamageBonusForSkill(actorID int32, logic *config.Skil
 	var buffs []ActiveBuff
 	if actorID == b.playerUnitID {
 		buffs = b.playerBuffs
-	} else if actorID == b.petUnitID {
-		buffs = b.petBuffs
 	} else {
 		for _, a := range b.allies {
 			if a.ID == actorID {
@@ -470,8 +442,6 @@ func (b *BattleSession) getBuffedCombatStats(unitID int32, base config.BattleSta
 	var buffs []ActiveBuff
 	if unitID == b.playerUnitID {
 		buffs = b.playerBuffs
-	} else if unitID == b.petUnitID {
-		buffs = b.petBuffs
 	} else {
 		for _, e := range b.enemies {
 			if e.ID == unitID {
@@ -840,66 +810,6 @@ func newBattleCombatantPacket(
 		AddByte(0)
 }
 
-// sendPlayerPets 下发角色守护宠物与坐骑初始数据（OpCode 1130 SubCmd 61 与 OpCode 1127 SubCmd 1/14）
-func (s *GameSession) sendPlayerPets() {
-	if s.player == nil {
-		return
-	}
-	charID := s.player.CharID
-
-	initDiv := protocol.NewPacket(protocol.OpPetControl).AddShort(61).AddShort(10)
-	_ = s.SendPacket(initDiv)
-
-	petsAndMounts := []struct {
-		id        int32
-		modelID   int32
-		name      string
-		level     int16
-		status    int8
-		following int8
-		effectID  int32
-		petType   int16
-	}{
-		{trialPetUnitID, petModelSourceID, "精灵龙", 118, 1, 0, 20001, 0},
-		{60001, mountModelSourceID, "Mount", 120, 1, 0, 20001, 1},
-	}
-
-	for _, p := range petsAndMounts {
-		pkt := protocol.NewPacket(protocol.OpPetData).
-			AddShort(1).
-			AddInt(p.id).
-			AddInt(p.modelID).
-			AddInt(charID).
-			AddString(p.name).
-			AddShort(p.level).
-			AddByte(p.status).
-			AddByte(0).
-			AddByte(p.following).
-			AddInt(100).
-			AddInt(p.effectID).
-			AddShort(p.petType).
-			AddInt(0).
-			AddInt(999).
-			AddByte(0).
-			AddInt(0).
-			AddByte(0).
-			AddInt(2000)
-		_ = s.SendPacket(pkt)
-
-		if p.status == 1 {
-			syncStats := protocol.NewPacket(protocol.OpPetData).
-				AddShort(14).
-				AddInt(p.id).
-				AddInt(trialPetHP).
-				AddInt(trialPetHP).
-				AddInt(trialPetMP).
-				AddInt(trialPetMP).
-				AddByte(0)
-			_ = s.SendPacket(syncStats)
-		}
-	}
-}
-
 func (s *GameSession) sendBattleCombatants() {
 	if s.battle == nil || s.player == nil {
 		return
@@ -931,24 +841,6 @@ func (s *GameSession) sendBattleCombatants() {
 		1,
 		1,
 	))
-
-	if b.petHP > 0 && b.petUnitID != 0 {
-		_ = s.SendPacket(newBattleCombatantPacket(
-			b.playerUnitID,
-			b.petModelID,
-			0,
-			1,
-			b.petHP,
-			b.petMaxHP,
-			b.petMP,
-			b.petMaxMP,
-			b.petUnitID,
-			b.petName,
-			0,
-			2,
-			trialPetPosition,
-		))
-	}
 
 	for i, enemy := range b.enemies {
 		pos := enemy.Position
@@ -1073,10 +965,6 @@ func (s *GameSession) applyStartOfBattleToggleSkill() {
 	introEffects := []BattleEffect{
 		buffBattleEffect(s.battle.playerUnitID, ab, ab.DisplayText),
 	}
-	if !logic.Buff.TargetSelf && s.battle.petHP > 0 && s.battle.petUnitID != 0 {
-		s.battle.addOrRefreshBuff(true, s.battle.petUnitID, ab)
-		introEffects = append(introEffects, buffBattleEffect(s.battle.petUnitID, ab, ab.DisplayText))
-	}
 
 	_ = s.SendPacket(newBattleImmediateEffectsPacket(introEffects...))
 	s.SendSystemNotice(fmt.Sprintf("系统：【%s】已在进入战斗时启动，永久增益已生效！", toggleName))
@@ -1168,11 +1056,17 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 	if s.player == nil || len(enemies) == 0 {
 		return false
 	}
+	if GlobalTeamHub.Leader(s.player.CharID) == s.player.CharID {
+		if followers := GlobalTeamHub.Followers(s.player.CharID); len(followers) > 0 {
+			if s.startTeamBattleWithEnemies(npcDef, enemies, followers) {
+				return true
+			}
+		}
+	}
 
 	config.CheckAndReloadIfModified()
 	s.ensureCharacterSkills()
 	s.sendCharacterSkillList()
-	s.sendPlayerPets()
 
 	p := s.player
 	p.RecalculateStats()
@@ -1212,38 +1106,25 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 
 	primary := enemies[0]
 	s.battle = &BattleSession{
-		active:            true,
-		round:             1,
-		nextEffectKey:     1,
-		npcDef:            npcDef,
-		playerUnitID:      p.CharID,
-		petUnitID:         trialPetUnitID,
-		enemyUnitID:       primary.ID,
-		enemyNPCID:        primary.NPCID,
-		enemyName:         primary.Name,
-		enemyTitle:        primary.Title,
-		enemyLevel:        primary.Level,
-		enemySect:         primary.Sect,
-		enemyModelID:      primary.ModelID,
-		enemyHP:           primary.HP,
-		enemyMaxHP:        primary.MaxHP,
-		enemyMP:           primary.MP,
-		enemyMaxMP:        primary.MaxMP,
-		enemies:           enemies,
-		petName:           "精灵龙",
-		petLevel:          118,
-		petModelID:        petModelSourceID,
-		petHP:             trialPetHP,
-		petMaxHP:          trialPetHP,
-		petMP:             trialPetMP,
-		petMaxMP:          trialPetMP,
-		petPhysAtk:        trialPetAttackDamage,
-		petMagAtk:         trialPetAttackDamage,
-		petPhysDef:        80,
-		petMagDef:         80,
-		requirePetCommand: true,
-		cooldowns:         make(map[int32]int32),
-		turnOpenedAt:      time.Now(),
+		active:        true,
+		round:         1,
+		nextEffectKey: 1,
+		npcDef:        npcDef,
+		playerUnitID:  p.CharID,
+		enemyUnitID:   primary.ID,
+		enemyNPCID:    primary.NPCID,
+		enemyName:     primary.Name,
+		enemyTitle:    primary.Title,
+		enemyLevel:    primary.Level,
+		enemySect:     primary.Sect,
+		enemyModelID:  primary.ModelID,
+		enemyHP:       primary.HP,
+		enemyMaxHP:    primary.MaxHP,
+		enemyMP:       primary.MP,
+		enemyMaxMP:    primary.MaxMP,
+		enemies:       enemies,
+		cooldowns:     make(map[int32]int32),
+		turnOpenedAt:  time.Now(),
 	}
 	s.player.State = StateWaitingCommand
 	s.suppressNextBattleMapReload = false
@@ -1319,9 +1200,8 @@ func parseBattleCommandPacket(pkt *protocol.Packet, battle *BattleSession) (Batt
 		}
 		actorPos := int32(1)
 		resolvedActor := battle.playerUnitID
-		if int32(actorID) == 200 || int32(actorID) == battle.petUnitID {
+		if int32(actorID) == 200 {
 			actorPos = 2
-			resolvedActor = battle.petUnitID
 		}
 		resolvedTarget := int32(targetID)
 		if resolvedTarget == 300 || resolvedTarget == 70001 {
@@ -1467,24 +1347,13 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 		}
 
 		targetID := b.playerUnitID
-		if cmd.TargetID == b.petUnitID && b.petHP > 0 {
-			targetID = b.petUnitID
-			if b.petHP+healAmount > b.petMaxHP {
-				healAmount = b.petMaxHP - b.petHP
-			}
-			if healAmount < 0 {
-				healAmount = 0
-			}
-			b.petHP += healAmount
-		} else {
-			if p.HP+healAmount > p.TotalStats.MaxHP {
-				healAmount = p.TotalStats.MaxHP - p.HP
-			}
-			if healAmount < 0 {
-				healAmount = 0
-			}
-			p.HP += healAmount
+		if p.HP+healAmount > p.TotalStats.MaxHP {
+			healAmount = p.TotalStats.MaxHP - p.HP
 		}
+		if healAmount < 0 {
+			healAmount = 0
+		}
+		p.HP += healAmount
 
 		s.sendBattleActionWithEffects(
 			b.playerUnitID,
@@ -1540,20 +1409,8 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 			var candidates []config.BattleStats
 			primaryTargetID := cmd.TargetID
 			if logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf {
-				if primaryTargetID != b.playerUnitID && primaryTargetID != b.petUnitID {
-					primaryTargetID = b.playerUnitID
-				}
+				primaryTargetID = b.playerUnitID
 				candidates = append(candidates, caster)
-				if b.petHP > 0 {
-					candidates = append(candidates, config.BattleStats{
-						ID:    b.petUnitID,
-						Level: int32(b.petLevel),
-						HP:    b.petHP,
-						MaxHP: b.petMaxHP,
-						MP:    b.petMP,
-						MaxMP: b.petMaxMP,
-					})
-				}
 			} else {
 				enemy := b.findEnemy(primaryTargetID)
 				if enemy != nil {
@@ -1584,27 +1441,15 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 
 			for _, hit := range plan.Hits {
 				if hit.IsHeal {
-					if hit.TargetID == b.petUnitID && b.petHP > 0 {
-						actual := hit.Amount
-						if b.petHP+actual > b.petMaxHP {
-							actual = b.petMaxHP - b.petHP
-						}
-						if actual < 0 {
-							actual = 0
-						}
-						b.petHP += actual
-						effects = append(effects, healingBattleEffect(b.petUnitID, actual))
-					} else {
-						actual := hit.Amount
-						if p.HP+actual > p.TotalStats.MaxHP {
-							actual = p.TotalStats.MaxHP - p.HP
-						}
-						if actual < 0 {
-							actual = 0
-						}
-						p.HP += actual
-						effects = append(effects, healingBattleEffect(b.playerUnitID, actual))
+					actual := hit.Amount
+					if p.HP+actual > p.TotalStats.MaxHP {
+						actual = p.TotalStats.MaxHP - p.HP
 					}
+					if actual < 0 {
+						actual = 0
+					}
+					p.HP += actual
+					effects = append(effects, healingBattleEffect(b.playerUnitID, actual))
 				} else if logic.Formula.EffectType != 0 {
 					dmg := hit.Amount
 					if dmg <= 0 {
@@ -1698,71 +1543,7 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 	}
 }
 
-func (s *GameSession) executePetBattleCommand(cmd *BattleCommand, fallbackTargetID int32) (bool, int8) {
-	b := s.battle
-	if b == nil || b.petHP <= 0 || b.allEnemiesDead() {
-		return false, BattleOutcomeContinue
-	}
-
-	if cmd != nil && cmd.Action == battleActionGuard {
-		s.sendBattleActionWithEffects(
-			b.petUnitID,
-			battleActionGuard,
-			0,
-			b.playerUnitID,
-			0,
-			"护卫",
-			actionMarkerBattleEffect(b.petUnitID),
-		)
-		return true, BattleOutcomeContinue
-	}
-
-	targetID := fallbackTargetID
-	if cmd != nil && cmd.TargetID != 0 {
-		targetID = cmd.TargetID
-	}
-	enemy := b.findEnemy(targetID)
-	if enemy == nil {
-		return false, BattleOutcomeVictory
-	}
-
-	dmg := b.petPhysAtk
-	if dmg <= 0 {
-		dmg = trialPetAttackDamage
-	}
-	enemy.HP -= dmg
-	effCode := battleNormalEffectCode
-	if enemy.HP <= 0 {
-		enemy.HP = 0
-		effCode = battleLethalEffectCode
-	}
-	b.syncPrimaryEnemy()
-
-	effects := []BattleEffect{damageBattleEffect(enemy.ID, dmg, effCode)}
-	if b.petMP >= trialPetAttackMPCost {
-		b.petMP -= trialPetAttackMPCost
-		if mpEff, ok := resourceBattleEffect(b.petUnitID, "MP", trialPetAttackMPCost); ok {
-			effects = append(effects, mpEff)
-		}
-	}
-
-	s.sendBattleActionWithEffects(
-		b.petUnitID,
-		battleActionNormal,
-		0,
-		enemy.ID,
-		0,
-		trialPetAttackName,
-		effects...,
-	)
-
-	if b.allEnemiesDead() {
-		return false, BattleOutcomeVictory
-	}
-	return false, BattleOutcomeContinue
-}
-
-func (s *GameSession) executeEnemyBattleTurn(playerDefending, petGuarding bool) int8 {
+func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 	b := s.battle
 	p := s.player
 	if b == nil || p == nil || b.allEnemiesDead() {
@@ -1793,12 +1574,6 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending, petGuarding bool) 
 			baseDmg = defaultBattleEnemyHitDamage
 		}
 		playerDmg := baseDmg
-		petDmg := int32(0)
-
-		if petGuarding && b.petHP > 0 {
-			playerDmg = int32(math.Max(1, float64(baseDmg)*0.2))
-			petDmg = int32(math.Max(1, float64(baseDmg)*0.3))
-		}
 		if playerDefending {
 			playerDmg = int32(math.Max(1, float64(playerDmg)*0.3))
 		}
@@ -1817,16 +1592,6 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending, petGuarding bool) 
 			playerCode = battleLethalEffectCode
 		}
 		effects := []BattleEffect{damageBattleEffect(b.playerUnitID, playerDmg, playerCode)}
-
-		if petGuarding && b.petHP > 0 && petDmg > 0 {
-			b.petHP -= petDmg
-			petCode := battleNormalEffectCode
-			if b.petHP <= 0 {
-				b.petHP = 0
-				petCode = battleLethalEffectCode
-			}
-			effects = append(effects, damageBattleEffect(b.petUnitID, petDmg, petCode))
-		}
 
 		// 在本回合最后一名存活敌方出手完毕后，统一结算玩家身上的持续回血、回蓝与状态回合递减
 		if idx == len(livingEnemies)-1 && p.HP > 0 {
@@ -1902,22 +1667,17 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending, petGuarding bool) 
 	return BattleOutcomeContinue
 }
 
-func (s *GameSession) completeBattleRound(playerCmd BattleCommand, petCmd *BattleCommand) {
+func (s *GameSession) completeBattleRound(playerCmd BattleCommand) {
 	if s.battle == nil || !s.battle.active {
 		return
 	}
 	s.battle.stopAutoTurnTimer()
 	s.player.State = StateExecutingAction
 	s.battle.pendingPlayerCmd = nil
-	s.battle.pendingPetCmd = nil
 
 	playerDefending, outcome := s.executePlayerBattleCommand(playerCmd)
-	petGuarding := false
-	if outcome == BattleOutcomeContinue && s.battle.petHP > 0 {
-		petGuarding, outcome = s.executePetBattleCommand(petCmd, playerCmd.TargetID)
-	}
 	if outcome == BattleOutcomeContinue && !s.battle.allEnemiesDead() {
-		outcome = s.executeEnemyBattleTurn(playerDefending, petGuarding)
+		outcome = s.executeEnemyBattleTurn(playerDefending)
 	}
 
 	if outcome != BattleOutcomeContinue {
@@ -1984,7 +1744,7 @@ func (s *GameSession) executeScheduledAutoTurn(targetBattle *BattleSession, expe
 
 	if autoCmd.Action == battleActionNormal || autoCmd.Action == battleActionSkill {
 		targetAlive := false
-		if autoCmd.TargetID != 0 && autoCmd.TargetID != b.playerUnitID && autoCmd.TargetID != b.petUnitID {
+		if autoCmd.TargetID != 0 && autoCmd.TargetID != b.playerUnitID {
 			for i := range b.enemies {
 				if b.enemies[i].ID == autoCmd.TargetID && b.enemies[i].HP > 0 {
 					targetAlive = true
@@ -2002,23 +1762,7 @@ func (s *GameSession) executeScheduledAutoTurn(targetBattle *BattleSession, expe
 	autoCopy := autoCmd
 	b.autoPlayerCmd = &autoCopy
 
-	var petCmd *BattleCommand
-	if b.pendingPetCmd != nil {
-		cp := *b.pendingPetCmd
-		petCmd = &cp
-	} else if b.autoPetCmd != nil {
-		cp := *b.autoPetCmd
-		cp.Side = int8(b.round)
-		if cp.TargetID == 0 || cp.TargetID == b.playerUnitID || cp.TargetID == b.petUnitID {
-			if enemy := b.firstLivingEnemy(); enemy != nil {
-				cp.TargetID = enemy.ID
-				cp.TargetPosition = 4
-			}
-		}
-		petCmd = &cp
-	}
-
-	s.completeBattleRound(autoCmd, petCmd)
+	s.completeBattleRound(autoCmd)
 }
 
 func (s *GameSession) buildSparSubmittedCommandLocked(b *BattleSession, cmd BattleCommand) *sparSubmittedCommand {
@@ -2084,7 +1828,7 @@ func (s *GameSession) dispatchSparCommandLocked(pkt *protocol.Packet, b *BattleS
 		b.pendingPlayerCmd = nil
 		b.autoBattle = false
 		b.autoPlayerCmd = nil
-		if cmd.ActorID == b.petUnitID && b.petUnitID != 0 {
+		if cmd.ActorPosition == 2 {
 			s.mu.Unlock()
 			return
 		}
@@ -2131,6 +1875,10 @@ func (s *GameSession) handleBattleCommandPacket(pkt *protocol.Packet) {
 		s.dispatchSparCommandLocked(pkt, b)
 		return
 	}
+	if b.team != nil {
+		s.dispatchTeamBattleCommandLocked(pkt, b)
+		return
+	}
 	defer s.mu.Unlock()
 
 	cmd, ok := parseBattleCommandPacket(pkt, b)
@@ -2163,17 +1911,18 @@ func (s *GameSession) handleBattleCommandPacket(pkt *protocol.Packet) {
 			}
 			s.applyConfiguredAutoSkillToCommand(&autoCmd)
 			b.autoPlayerCmd = &autoCmd
-			s.completeBattleRound(autoCmd, nil)
+			s.completeBattleRound(autoCmd)
+			return
+		}
+		if cmd.ActorPosition == 2 {
 			return
 		}
 		b.autoBattle = false
 		b.autoPlayerCmd = nil
-		b.autoPetCmd = nil
-		if b.awaitingAck || b.pendingEnd || (cmd.ActorID == b.petUnitID && b.petUnitID != 0) {
+		if b.awaitingAck || b.pendingEnd {
 			return
 		}
 		b.pendingPlayerCmd = nil
-		b.pendingPetCmd = nil
 		_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
 		return
 	}
@@ -2181,56 +1930,38 @@ func (s *GameSession) handleBattleCommandPacket(pkt *protocol.Packet) {
 	if b.awaitingAck || b.pendingEnd {
 		return
 	}
+	if cmd.ActorPosition == 2 {
+		return
+	}
 
-	// 自动战斗下客户端可能把自身或宠物作为临时占位目标，统一修正为当前存活敌方单位
+	// 自动战斗下客户端可能把自身作为临时占位目标，统一修正为当前存活敌方单位
 	if (cmd.Action == battleActionNormal || cmd.Action == battleActionSkill) &&
-		(cmd.TargetID == b.playerUnitID || cmd.TargetID == b.petUnitID || cmd.TargetID == 0) {
+		(cmd.TargetID == b.playerUnitID || cmd.TargetID == 0) {
 		if enemy := b.firstLivingEnemy(); enemy != nil {
 			cmd.TargetID = enemy.ID
 			cmd.TargetPosition = 4
 		}
 	}
 
-	if cmd.ActorID == b.petUnitID || cmd.ActorPosition == 2 {
-		if !cmd.Manual && !cmd.Legacy {
-			petCopy := cmd
-			b.autoPetCmd = &petCopy
-		} else if cmd.Manual {
-			b.autoPetCmd = nil
-		}
-		b.pendingPetCmd = &cmd
-		if b.pendingPlayerCmd == nil {
-			return
-		}
-	} else {
-		cmd.ActorID = b.playerUnitID
-		if !cmd.Manual && !cmd.Legacy {
-			s.recordAutoClientSelection(cmd)
-			s.applyConfiguredAutoSkillToCommand(&cmd)
-			b.autoBattle = true
-			autoCopy := cmd
-			b.autoPlayerCmd = &autoCopy
-		} else if cmd.Manual {
-			b.stopAutoTurnTimer()
-			b.autoBattle = false
-			b.autoPlayerCmd = nil
-			b.autoPetCmd = nil
-		}
-		b.pendingPlayerCmd = &cmd
-		if b.requirePetCommand && b.petHP > 0 && b.pendingPetCmd == nil {
-			if b.autoBattle {
-				s.scheduleAutoBattleTurnLocked(b.round)
-			}
-			return
-		}
+	cmd.ActorID = b.playerUnitID
+	if !cmd.Manual && !cmd.Legacy {
+		s.recordAutoClientSelection(cmd)
+		s.applyConfiguredAutoSkillToCommand(&cmd)
+		b.autoBattle = true
+		autoCopy := cmd
+		b.autoPlayerCmd = &autoCopy
+	} else if cmd.Manual {
+		b.stopAutoTurnTimer()
+		b.autoBattle = false
+		b.autoPlayerCmd = nil
 	}
+	b.pendingPlayerCmd = &cmd
 
 	if b.pendingPlayerCmd == nil {
 		return
 	}
 	playerCmd := *b.pendingPlayerCmd
-	petCmd := b.pendingPetCmd
-	s.completeBattleRound(playerCmd, petCmd)
+	s.completeBattleRound(playerCmd)
 }
 
 // handleBattleControlPacket 处理客户端战斗回合动画播放完毕确认协议（OpCode 1040 SubCmd 2）
@@ -2252,6 +1983,12 @@ func (s *GameSession) handleBattleControlPacket(pkt *protocol.Packet) {
 		spar.HandleAck(s)
 		return
 	}
+	if s.battle != nil && s.battle.active && s.battle.team != nil {
+		tb := s.battle.team
+		s.mu.Unlock()
+		tb.HandleAck(s)
+		return
+	}
 	s.handleBattleTurnAck()
 	s.mu.Unlock()
 }
@@ -2269,7 +2006,6 @@ func (s *GameSession) handleBattleTurnAck() {
 
 	b.round++
 	b.pendingPlayerCmd = nil
-	b.pendingPetCmd = nil
 	b.turnOpenedAt = time.Now()
 	s.player.State = StateWaitingCommand
 	_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
@@ -2376,10 +2112,21 @@ func (s *GameSession) onBattleAutoSkillUpdated(clientID int32, enabled bool) {
 					lvl = 1
 				}
 				b.spar.ApplyToggleSkill(s, logic.Name, logic, lvl)
+			} else if b.team != nil {
+				lvl, _ := s.LookupLearnedSkillLevel(logic.Name, logic.ClientID)
+				if lvl <= 0 {
+					lvl = 1
+				}
+				b.team.ApplyToggleSkill(s, logic.Name, logic, lvl)
 			} else {
 				s.applyStartOfBattleToggleSkill()
 			}
 		}
+		return
+	}
+
+	if b.team != nil {
+		b.team.UpdateAutoSkillPreference(s, enabled)
 		return
 	}
 
@@ -2410,9 +2157,7 @@ func (s *GameSession) finishBattle(outcome int8) {
 	s.battle.pendingEnd = false
 	s.battle.awaitingAck = false
 	s.battle.pendingPlayerCmd = nil
-	s.battle.pendingPetCmd = nil
 	s.battle.autoPlayerCmd = nil
-	s.battle.autoPetCmd = nil
 	s.battle.autoBattle = false
 	s.battle = nil
 	s.player.State = StateNone
