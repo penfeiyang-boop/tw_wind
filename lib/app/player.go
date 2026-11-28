@@ -1084,6 +1084,7 @@ func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, nam
 		Gender:        gender,
 		SpriteID:      spriteID,
 		HairID:        spriteID,
+		AvatarID:      int32(ResolvePlayerAvatarID(spriteID, raceCode, gender)),
 		Title:         "新秀",
 		TitleID:       1001,
 		TitleBonus:    CombatStats{MaxHP: 50},

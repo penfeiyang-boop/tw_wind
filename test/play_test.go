@@ -627,3 +627,188 @@ func TestPlaySectDescriptionAndNativeCreation(t *testing.T) {
 	_ = clientConn.Close()
 	time.Sleep(50 * time.Millisecond)
 }
+
+// TestPlayerBaseDataAvatarPortraitMapping 验证全种族性别头像编号推导与登录基础信息包的头像、门派槽位下发
+func TestPlayerBaseDataAvatarPortraitMapping(t *testing.T) {
+	portraitCases := []struct {
+		name       string
+		spriteID   int32
+		raceCode   int8
+		gender     int8
+		wantAvatar int16
+	}{
+		{name: "人族男性模型", spriteID: 100411, raceCode: app.RaceHuman, gender: 1, wantAvatar: 11},
+		{name: "羽族男性模型", spriteID: 100412, raceCode: app.RaceFeather, gender: 1, wantAvatar: 12},
+		{name: "海族男性模型", spriteID: 100413, raceCode: app.RaceSea, gender: 1, wantAvatar: 13},
+		{name: "妖族男性模型", spriteID: 100414, raceCode: app.RaceDemon, gender: 1, wantAvatar: 14},
+		{name: "人族女性模型", spriteID: 200421, raceCode: app.RaceHuman, gender: 0, wantAvatar: 21},
+		{name: "羽族女性模型", spriteID: 200422, raceCode: app.RaceFeather, gender: 0, wantAvatar: 22},
+		{name: "海族女性模型", spriteID: 200423, raceCode: app.RaceSea, gender: 0, wantAvatar: 23},
+		{name: "妖族女性模型", spriteID: 200424, raceCode: app.RaceDemon, gender: 0, wantAvatar: 24},
+		{name: "人族男性种族兜底", spriteID: 0, raceCode: app.RaceHuman, gender: 1, wantAvatar: 11},
+		{name: "羽族男性种族兜底", spriteID: 0, raceCode: app.RaceFeather, gender: 1, wantAvatar: 12},
+		{name: "海族男性种族兜底", spriteID: 0, raceCode: app.RaceSea, gender: 1, wantAvatar: 13},
+		{name: "妖族男性种族兜底", spriteID: 0, raceCode: app.RaceDemon, gender: 1, wantAvatar: 14},
+		{name: "人族女性种族兜底", spriteID: 0, raceCode: app.RaceHuman, gender: 0, wantAvatar: 21},
+		{name: "羽族女性种族兜底", spriteID: 0, raceCode: app.RaceFeather, gender: 0, wantAvatar: 22},
+		{name: "海族女性种族兜底", spriteID: 0, raceCode: app.RaceSea, gender: 0, wantAvatar: 23},
+		{name: "妖族女性种族兜底", spriteID: 0, raceCode: app.RaceDemon, gender: 0, wantAvatar: 24},
+	}
+
+	for _, tc := range portraitCases {
+		got := app.ResolvePlayerAvatarID(tc.spriteID, tc.raceCode, tc.gender)
+		if got != tc.wantAvatar {
+			t.Fatalf("%s 头像编号异常: got=%d, want=%d", tc.name, got, tc.wantAvatar)
+		}
+	}
+
+	// 验证旧版存档 avatar=0 在从记录还原时会自动补齐头像编号
+	p := app.NewPlayer(nil, 1001, 0, 1, "旧档测试", 54, 0, 200422)
+	if p.AvatarID != 22 {
+		t.Fatalf("NewPlayer 头像初始化异常: got=%d, want=22", p.AvatarID)
+	}
+	p.AvatarID = 0
+	rec, err := p.ToRecord()
+	if err != nil {
+		t.Fatalf("导出测试角色存档失败: %v", err)
+	}
+	restored, err := app.NewPlayerFromRecord(rec)
+	if err != nil {
+		t.Fatalf("从记录还原角色失败: %v", err)
+	}
+	if restored.AvatarID != 22 {
+		t.Fatalf("旧档还原头像补齐失败: got=%d, want=22", restored.AvatarID)
+	}
+
+	tcpCases := []struct {
+		account    string
+		charName   string
+		modelCode  int32
+		sectID     int8
+		avatarByte int8
+		wantAvatar int16
+		wantSectID int16
+	}{
+		{
+			account:    "portrait_female_feather",
+			charName:   "羽族仙女",
+			modelCode:  8,
+			sectID:     54,
+			avatarByte: 22,
+			wantAvatar: 22,
+			wantSectID: 54,
+		},
+		{
+			account:    "portrait_male_human",
+			charName:   "人族剑侠",
+			modelCode:  1,
+			sectID:     41,
+			avatarByte: 11,
+			wantAvatar: 11,
+			wantSectID: 41,
+		},
+	}
+
+	_, cleanup := setupTestGameEnvironment(t)
+	defer cleanup()
+
+	listener, addr := startTestTCPServer(t)
+	defer listener.Close()
+
+	for _, tc := range tcpCases {
+		acc, err := user.DefaultAccounts.AuthenticateOrRegister(tc.account, "Pass1234")
+		if err != nil {
+			t.Fatalf("注册账号 %s 失败: %v", tc.account, err)
+		}
+		ticket, err := user.DefaultAccounts.IssueTicket(acc.AccountID, acc.Username)
+		if err != nil {
+			t.Fatalf("签发门票失败: %v", err)
+		}
+
+		clientConn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatalf("连接测试服务器失败: %v", err)
+		}
+		_ = clientConn.SetDeadline(time.Now().Add(5 * time.Second))
+
+		if _, err := clientConn.Write([]byte{0x00, 0x01}); err != nil {
+			_ = clientConn.Close()
+			t.Fatalf("发送握手帧失败: %v", err)
+		}
+
+		authPkt := protocol.NewPacket(protocol.OpLoginGateway)
+		authPkt.AddInt(int32(acc.AccountID))
+		authPkt.AddInt(ticket)
+		_ = protocol.WriteFrame(clientConn, authPkt)
+		_, _ = protocol.ReadFrame(clientConn)
+
+		createReq := protocol.NewPacket(protocol.OpCreateCharacter)
+		createReq.AddString(tc.charName)
+		createReq.AddInt(tc.modelCode)
+		createReq.AddByte(tc.sectID)
+		createReq.AddByte(tc.avatarByte)
+		createReq.AddInt(0)
+		createReq.AddInt(40111)
+		createReq.AddString("野猪")
+		createReq.AddByte(0)
+		if err := protocol.WriteFrame(clientConn, createReq); err != nil {
+			_ = clientConn.Close()
+			t.Fatalf("发送创角请求失败: %v", err)
+		}
+
+		_, _ = protocol.ReadFrame(clientConn)
+		listPkt, err := protocol.ReadFrame(clientConn)
+		if err != nil || listPkt.OpCode != protocol.OpCharacterList {
+			_ = clientConn.Close()
+			t.Fatalf("期望收到角色列表，实际收到: %v, err=%v", listPkt, err)
+		}
+		charID, _ := listPkt.GetInt(1)
+
+		selectPkt := protocol.NewPacket(protocol.OpSelectCharacter)
+		selectPkt.AddInt(charID)
+		if err := protocol.WriteFrame(clientConn, selectPkt); err != nil {
+			_ = clientConn.Close()
+			t.Fatalf("发送选角进图请求失败: %v", err)
+		}
+
+		var foundBaseData bool
+		for {
+			frame, err := protocol.ReadFrame(clientConn)
+			if err != nil {
+				_ = clientConn.Close()
+				t.Fatalf("读取登录包失败: %v", err)
+			}
+			if frame.OpCode == protocol.OpPlayerBaseData {
+				subCmd, _ := frame.GetByte(0)
+				if subCmd == 2 {
+					avatarElem, okAvatar := frame.GetShort(1)
+					sectElem, okSect := frame.GetShort(8)
+					if !okAvatar || !okSect {
+						_ = clientConn.Close()
+						t.Fatalf("OpPlayerBaseData(2) 缺少头像或门派字段: %+v", frame.Elements)
+					}
+					if avatarElem != tc.wantAvatar {
+						_ = clientConn.Close()
+						t.Fatalf("%s 登录包头像字段错误: got=%d, want=%d", tc.account, avatarElem, tc.wantAvatar)
+					}
+					if sectElem != tc.wantSectID {
+						_ = clientConn.Close()
+						t.Fatalf("%s 登录包门派字段错误: got=%d, want=%d", tc.account, sectElem, tc.wantSectID)
+					}
+					foundBaseData = true
+				}
+			}
+			if frame.OpCode == protocol.OpMovement {
+				break
+			}
+		}
+
+		if !foundBaseData {
+			_ = clientConn.Close()
+			t.Fatalf("%s 进图流程未收到 OpPlayerBaseData(SubCmd=2)", tc.account)
+		}
+
+		_ = clientConn.Close()
+		time.Sleep(50 * time.Millisecond)
+	}
+}

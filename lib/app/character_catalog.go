@@ -9,6 +9,34 @@ type AppearanceDefinition struct {
 	AvatarID  int32 // 选角界面头像与发饰对应编号
 }
 
+// ResolvePlayerAvatarID 根据角色外观资源编号、种族和性别计算主界面左上角头像编号
+func ResolvePlayerAvatarID(spriteID int32, raceCode, gender int8) int16 {
+	for _, app := range Appearances {
+		if app.SpriteID == spriteID {
+			return int16(app.AvatarID)
+		}
+	}
+
+	var raceDigit int16
+	switch raceCode {
+	case RaceHuman:
+		raceDigit = 1
+	case RaceFeather:
+		raceDigit = 2
+	case RaceSea:
+		raceDigit = 3
+	case RaceDemon:
+		raceDigit = 4
+	default:
+		raceDigit = 1
+	}
+
+	if gender == 0 {
+		return 20 + raceDigit
+	}
+	return 10 + raceDigit
+}
+
 // Appearances 客户端模型选择器与服务端权威外观投影映射表
 var Appearances = [...]AppearanceDefinition{
 	{Race: 1, Gender: 1, ModelCode: 1, SpriteID: 100411, AvatarID: 11}, // 人族男性

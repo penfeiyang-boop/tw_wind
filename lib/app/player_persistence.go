@@ -80,6 +80,9 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	p.Gender = rec.Gender
 	p.Level = rec.Level
 	p.SpriteID = rec.SpriteID
+	if p.AvatarID < 11 || p.AvatarID > 24 {
+		p.AvatarID = int32(ResolvePlayerAvatarID(p.SpriteID, p.RaceCode, p.Gender))
+	}
 	p.MapID = rec.MapID
 	p.X = rec.X
 	p.Y = rec.Y

@@ -712,7 +712,7 @@ func (s *GameSession) sendMapInfo(mapID int32, mapName string) {
 func (s *GameSession) sendPlayerBaseData(p *Player) {
 	resp := protocol.NewPacket(protocol.OpPlayerBaseData)
 	resp.AddByte(2) // SubCmd = 2
-	resp.AddShort(p.SectID)
+	resp.AddShort(ResolvePlayerAvatarID(p.SpriteID, p.RaceCode, p.Gender))
 	resp.AddInt(p.CharID)
 	resp.AddInt(p.SpriteID)
 	resp.AddString(p.Name)
