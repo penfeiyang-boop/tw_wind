@@ -658,6 +658,18 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.sceneReady = false
 	s.stage = StageInWorld
 
+	// 地图改版或边界收缩后，若存档坐标落入阻挡或界外，自动校正至最近的可通行落点并写回存档
+	if scene != nil && (player.MapID != scene.MapID || scene.IsObstacle(player.X, player.Y)) {
+		oldX, oldY := player.X, player.Y
+		safeX, safeY := scene.FindNearestWalkable(player.X, player.Y)
+		player.MapID = scene.MapID
+		player.X = safeX
+		player.Y = safeY
+		_ = s.SavePlayer()
+		log.Printf("[GameDispatcher] 玩家 %s (ID: %d) 存档坐标 (%d, %d) 不可通行，已自动校正至 (%d, %d)",
+			player.Name, player.CharID, oldX, oldY, safeX, safeY)
+	}
+
 	log.Printf("[GameDispatcher] 玩家 %s (ID: %d) 正式进入场景: %s (MapID: %d, 坐标: %d, %d)",
 		player.Name, player.CharID, scene.MapName, scene.MapID, player.X, player.Y)
 
@@ -892,6 +904,9 @@ func (s *GameSession) switchMap(targetMapID int32, targetX, targetY int16) bool 
 		return false
 	}
 
+	if newScene.IsObstacle(targetX, targetY) {
+		targetX, targetY = newScene.FindNearestWalkable(targetX, targetY)
+	}
 	oldMapID := s.player.MapID
 	s.sceneReady = false
 	s.player.MapID = targetMapID

@@ -303,7 +303,7 @@ func TestNPCDistanceProtection(t *testing.T) {
 	player := app.NewPlayer(c1, 1005, 0, 105, "远方过客", 1, 1, 1001)
 	player.MapID = tw_map.ChanganMapID
 	player.X = 10
-	player.Y = 10 // 距离云游真人 (67, 63) 超过 50 格
+	player.Y = 10 // 距离云游真人 (69, 63) 超过 50 格
 
 	session := newMockSessionBridge(player)
 
@@ -690,11 +690,11 @@ func TestNPCPlazaPlacementAndDistance(t *testing.T) {
 		t.Fatalf("点击福利使者失败: %v", err)
 	}
 
-	// 验证装备(无影碧) (70026) 位于 (58, 20) 且交互类型为 1（标准商店界面）
-	player.X = 58
-	player.Y = 20
+	// 验证装备(无影碧) (70026) 位于 (57, 16) 且交互类型为 1（标准商店界面）
+	player.X = 57
+	player.Y = 16
 	shopNPC, ok := npc.GetNPC(70026)
-	if !ok || shopNPC.X != 58 || shopNPC.Y != 20 || shopNPC.InteractionType != 1 {
+	if !ok || shopNPC.X != 57 || shopNPC.Y != 16 || shopNPC.InteractionType != 1 {
 		t.Fatalf("装备商人位置或交互类型异常: %+v", shopNPC)
 	}
 	if err := npc.DispatchClick(session, 70026, 1); err != nil {

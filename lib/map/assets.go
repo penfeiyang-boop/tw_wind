@@ -79,7 +79,7 @@ func GenerateSyntheticMapAssets(scene *MapScene) ([]byte, []byte) {
 			bufC.WriteByte(1)
 			_ = binary.Write(bufC, binary.BigEndian, uint16(item.ImageID))
 			bufC.WriteByte(0xF6) // 横向居中偏移（-10 像素对应 20 像素宽菱形瓦片）
-			bufC.WriteByte(0x00)
+			bufC.WriteByte(0xF6) // 纵向底角对齐偏移（-10 像素抵消客户端 aa.java 传入的 +d 底角基准）
 			bufC.WriteByte(0)
 		} else {
 			bufC.WriteByte(byte(len(item.Pieces)))

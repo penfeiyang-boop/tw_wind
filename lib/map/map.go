@@ -234,6 +234,60 @@ func (m *MapScene) IsObstacle(x, y int16) bool {
 	return m.ObstacleMatrix[y][x]
 }
 
+// FindNearestWalkable 从指定坐标向外逐圈查找最近的可通行且不陷入死角的坐标，若未找到则返回地图默认出生点
+func (m *MapScene) FindNearestWalkable(x, y int16) (int16, int16) {
+	if m == nil {
+		return x, y
+	}
+	if !m.IsObstacle(x, y) {
+		return x, y
+	}
+	cx, cy := x, y
+	if cx < 0 {
+		cx = 0
+	} else if cx >= m.GridWidth {
+		cx = m.GridWidth - 1
+	}
+	if cy < 0 {
+		cy = 0
+	} else if cy >= m.GridHeight {
+		cy = m.GridHeight - 1
+	}
+	hasExit := func(tx, ty int16) bool {
+		return !m.IsObstacle(tx-1, ty) || !m.IsObstacle(tx+1, ty) || !m.IsObstacle(tx, ty-1) || !m.IsObstacle(tx, ty+1)
+	}
+	maxRadius := m.GridWidth
+	if m.GridHeight > maxRadius {
+		maxRadius = m.GridHeight
+	}
+	for r := int16(0); r <= maxRadius; r++ {
+		bestDist := int32(1 << 30)
+		var bestX, bestY int16
+		found := false
+		for dy := -r; dy <= r; dy++ {
+			for dx := -r; dx <= r; dx++ {
+				if dx != -r && dx != r && dy != -r && dy != r {
+					continue
+				}
+				nx, ny := cx+dx, cy+dy
+				if m.IsObstacle(nx, ny) || !hasExit(nx, ny) {
+					continue
+				}
+				dist := int32(dx)*int32(dx) + int32(dy)*int32(dy)
+				if dist < bestDist {
+					bestDist = dist
+					bestX, bestY = nx, ny
+					found = true
+				}
+			}
+		}
+		if found {
+			return bestX, bestY
+		}
+	}
+	return m.DefaultSpawnX, m.DefaultSpawnY
+}
+
 // GetPortal 查询指定坐标点是否有传送阵
 func (m *MapScene) GetPortal(x, y int16) (*PortalZone, bool) {
 	m.mu.RLock()
