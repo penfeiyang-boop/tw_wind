@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"tw_wind/config"
 )
 
 const (
@@ -14,8 +16,9 @@ const (
 )
 
 type chatItemDetailSnapshot struct {
-	ProtoID int32
-	Desc    string
+	ProtoID      int32
+	Desc         string
+	RequiredSect int8
 }
 
 // chatItemLinkStore 保存聊天频道分享过的装备与道具详情快照，确保发送者丢弃或离线后其他玩家仍可查看一致详情
@@ -42,6 +45,11 @@ func newChatItemLinkStore(maxEntries int) *chatItemLinkStore {
 
 // Record 写入或更新指定实例编号的聊天分享物品详情快照，超出容量时按最早记录顺序淘汰
 func (s *chatItemLinkStore) Record(instanceID int32, protoID int32, desc string) {
+	s.RecordWithSect(instanceID, protoID, desc, 0)
+}
+
+// RecordWithSect 写入或更新指定实例编号及门派限制的聊天分享物品详情快照，超出容量时按最早记录顺序淘汰
+func (s *chatItemLinkStore) RecordWithSect(instanceID int32, protoID int32, desc string, requiredSect int8) {
 	if s == nil || instanceID <= 0 || desc == "" {
 		return
 	}
@@ -58,13 +66,19 @@ func (s *chatItemLinkStore) Record(instanceID int32, protoID int32, desc string)
 		s.order = append(s.order, instanceID)
 	}
 	s.entries[instanceID] = chatItemDetailSnapshot{
-		ProtoID: protoID,
-		Desc:    desc,
+		ProtoID:      protoID,
+		Desc:         desc,
+		RequiredSect: requiredSect,
 	}
 }
 
 // Lookup 按物品实例编号查询已分享的聊天装备详情快照
 func (s *chatItemLinkStore) Lookup(instanceID int32) (int32, string, bool) {
+	return s.LookupForViewer(instanceID, 0)
+}
+
+// LookupForViewer 按物品实例编号与查看者门派查询并动态调整门派文字颜色的聊天装备详情快照
+func (s *chatItemLinkStore) LookupForViewer(instanceID int32, viewerSect int8) (int32, string, bool) {
 	if s == nil || instanceID <= 0 {
 		return 0, "", false
 	}
@@ -75,7 +89,7 @@ func (s *chatItemLinkStore) Lookup(instanceID int32) (int32, string, bool) {
 	if !ok {
 		return 0, "", false
 	}
-	return snap.ProtoID, snap.Desc, true
+	return snap.ProtoID, config.ApplyViewerSectColor(snap.Desc, snap.RequiredSect, viewerSect), true
 }
 
 // Reset 清空聊天分享物品快照缓存，供测试环境重置状态使用
@@ -142,8 +156,8 @@ func recordChatSharedItems(sender *Player, message string) {
 		return
 	}
 	for _, instID := range extractChatItemLinkInstanceIDs(message) {
-		if protoID, desc, ok := sender.FormatItemDetailByInstanceID(int64(instID)); ok {
-			GlobalChatItemLinks.Record(instID, protoID, desc)
+		if protoID, desc, reqSect, ok := sender.FormatItemDetailSnapshotByInstanceID(int64(instID), 0); ok {
+			GlobalChatItemLinks.RecordWithSect(instID, protoID, desc, reqSect)
 		}
 	}
 }

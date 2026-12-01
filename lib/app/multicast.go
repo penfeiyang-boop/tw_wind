@@ -259,6 +259,11 @@ func (h *SceneBroadcastHub) ListAllEntries(excludeCharID int32) []sceneEntry {
 
 // FindItemDetailByInstanceID 在全部场景活跃会话持有的角色中按精确流水号查找并格式化物品详情
 func (h *SceneBroadcastHub) FindItemDetailByInstanceID(id int64) (int32, string, bool) {
+	return h.FindItemDetailByInstanceIDForViewer(id, 0)
+}
+
+// FindItemDetailByInstanceIDForViewer 在全部场景活跃会话持有的角色中按精确流水号查找并按查看者门派渲染物品详情
+func (h *SceneBroadcastHub) FindItemDetailByInstanceIDForViewer(id int64, viewerSect int8) (int32, string, bool) {
 	if h == nil || id <= 0 {
 		return 0, "", false
 	}
@@ -277,7 +282,7 @@ func (h *SceneBroadcastHub) FindItemDetailByInstanceID(id int64) (int32, string,
 			continue
 		}
 		if p := sess.currentPlayer(); p != nil {
-			if protoID, desc, ok := p.FormatItemDetailByInstanceID(id); ok {
+			if protoID, desc, ok := p.FormatItemDetailByInstanceIDForViewer(id, viewerSect); ok {
 				return protoID, desc, true
 			}
 		}

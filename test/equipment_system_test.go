@@ -2488,7 +2488,225 @@ func TestEquipmentAuthenticSlotStatsAndWingAttributes(t *testing.T) {
 	}
 }
 
+// TestEquipmentSectDetailColorByViewer 验证装备详情中门派限制文案按查看者门派区分白色与红色显示
+func TestEquipmentSectDetailColorByViewer(t *testing.T) {
+	swordTpl, ok := config.GetEquipmentTemplate(1600090030)
+	if !ok || swordTpl == nil {
+		t.Fatalf("未找到测试武器模板 1600090030")
+	}
+	magHelmetTpl, ok := config.GetEquipmentTemplate(22550109)
+	if !ok || magHelmetTpl == nil {
+		t.Fatalf("未找到法系头盔模板 22550109")
+	}
+	physHelmetTpl, ok := config.GetEquipmentTemplate(13550000)
+	if !ok || physHelmetTpl == nil {
+		t.Fatalf("未找到物理头盔模板 13550000")
+	}
 
+	assertContains := func(label string, desc string, want string) {
+		t.Helper()
+		if !strings.Contains(desc, want) {
+			t.Fatalf("%s 缺少期望片段 %q，实际详情: %s", label, want, desc)
+		}
+	}
 
+	// 单门派装备详情颜色校验
+	assertContains("同门派查看蜀山武器", swordTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, swordTpl.MaxDurability, true, nil, 0, nil, 4), "*9门派：*0蜀山派")
+	assertContains("异门派查看蜀山武器", swordTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, swordTpl.MaxDurability, true, nil, 0, nil, 5), "*9门派：*2蜀山派")
+	assertContains("无查看者查看蜀山武器", swordTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, swordTpl.MaxDurability, true, nil, 0, nil, 0), "*9门派：*0蜀山派")
 
+	// 法系职业组与物理职业组装备详情逐门派高亮校验
+	assertContains("昆仑查看法系头盔", magHelmetTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, magHelmetTpl.MaxDurability, true, nil, 0, nil, 5), "*9门派：*0昆仑派 *2蓬莱派 星魂殿 天玄宗")
+	assertContains("天玄查看法系头盔", magHelmetTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, magHelmetTpl.MaxDurability, true, nil, 0, nil, 8), "*9门派：*2昆仑派 蓬莱派 星魂殿 *0天玄宗")
+	assertContains("蜀山查看法系头盔", magHelmetTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, magHelmetTpl.MaxDurability, true, nil, 0, nil, 4), "*9门派：*2昆仑派 蓬莱派 星魂殿 天玄宗")
+	assertContains("无双查看法系头盔", magHelmetTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, magHelmetTpl.MaxDurability, true, nil, 0, nil, 1), "*9门派：*2昆仑派 蓬莱派 星魂殿 天玄宗")
+	assertContains("无查看者查看法系头盔", magHelmetTpl.FormatDetailDescriptionForViewer(config.QualityImmortal, 0, magHelmetTpl.MaxDurability, true, nil, 0, nil, 0), "*9门派：*0昆仑派 蓬莱派 星魂殿 天玄宗")
+
+	assertContains("碧云查看物理头盔", physHelmetTpl.FormatDetailDescriptionForViewer(config.QualityCommon, 0, physHelmetTpl.MaxDurability, true, nil, 0, nil, 3), "*9门派：*2无双城 影舞门 *0碧云宫 *2蜀山派")
+	assertContains("蜀山查看物理头盔", physHelmetTpl.FormatDetailDescriptionForViewer(config.QualityCommon, 0, physHelmetTpl.MaxDurability, true, nil, 0, nil, 4), "*9门派：*2无双城 影舞门 碧云宫 *0蜀山派")
+	assertContains("昆仑查看物理头盔", physHelmetTpl.FormatDetailDescriptionForViewer(config.QualityCommon, 0, physHelmetTpl.MaxDurability, true, nil, 0, nil, 5), "*9门派：*2无双城 影舞门 碧云宫 蜀山派")
+
+	// 端到端验证背包、模板预览、在线跨玩家及离线聊天链接详情颜色
+	app.GlobalSceneHub.Reset()
+	app.GlobalChatItemLinks.Reset()
+	defer app.GlobalSceneHub.Reset()
+	defer app.GlobalChatItemLinks.Reset()
+
+	sessShushan, playerShushan, qShushan, _ := newPipeChatSession(t, 9301, 5301, "蜀山剑修", tw_map.ChanganMapID)
+	sessKunlun, playerKunlun, qKunlun, _ := newPipeChatSession(t, 9302, 5302, "昆仑散仙", tw_map.ChanganMapID)
+	playerKunlun.SectID = 53
+	playerKunlun.SectCode = 5
+	app.OnlinePlayers.RegisterSession(9301, sessShushan, playerShushan)
+	app.OnlinePlayers.RegisterSession(9302, sessKunlun, playerKunlun)
+	defer app.OnlinePlayers.UnregisterSession(9301, sessShushan, playerShushan)
+	defer app.OnlinePlayers.UnregisterSession(9302, sessKunlun, playerKunlun)
+
+	sharedSword, err := app.NewEquipmentItemFromTemplate(1600090030, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("构建桃木剑失败: %v", err)
+	}
+	if _, err := playerShushan.AddBagItem(sharedSword); err != nil {
+		t.Fatalf("放入桃木剑至背包失败: %v", err)
+	}
+
+	bagMagHelmet, err := app.NewEquipmentItemFromTemplate(22550109, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("构建法系头盔失败: %v", err)
+	}
+	if _, err := playerKunlun.AddBagItem(bagMagHelmet); err != nil {
+		t.Fatalf("放入法系头盔至昆仑背包失败: %v", err)
+	}
+
+	bagPhysHelmet, err := app.NewEquipmentItemFromTemplate(13550000, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("构建物理头盔失败: %v", err)
+	}
+	if _, err := playerKunlun.AddBagItem(bagPhysHelmet); err != nil {
+		t.Fatalf("放入物理头盔至昆仑背包失败: %v", err)
+	}
+
+	queryDetail := func(sess *app.GameSession, q *packetCaptureQueue, id int32) string {
+		t.Helper()
+		sess.Dispatch(protocol.NewPacket(protocol.OpItemDetail).AddByte(1).AddInt(id))
+		resp := q.waitForOpCode(t, protocol.OpItemDetail)
+		desc, ok := resp.GetString(2)
+		if !ok {
+			t.Fatalf("OpItemDetail 缺少详情字符串: %+v", resp.Elements)
+		}
+		return desc
+	}
+
+	// 昆仑玩家查看自己背包中的法系与物理头盔
+	assertContains("昆仑查看背包法系头盔", queryDetail(sessKunlun, qKunlun, int32(bagMagHelmet.InstanceID)), "*9门派：*0昆仑派 *2蓬莱派 星魂殿 天玄宗")
+	assertContains("昆仑查看背包物理头盔", queryDetail(sessKunlun, qKunlun, int32(bagPhysHelmet.InstanceID)), "*9门派：*2无双城 影舞门 碧云宫 蜀山派")
+
+	// 不同门派直接按模板编号预览（商店或图鉴路径）
+	assertContains("昆仑按模板预览物理头盔", queryDetail(sessKunlun, qKunlun, 13550000), "*9门派：*2无双城 影舞门 碧云宫 蜀山派")
+	assertContains("蜀山按模板预览物理头盔", queryDetail(sessShushan, qShushan, 13550000), "*9门派：*2无双城 影舞门 碧云宫 *0蜀山派")
+
+	// 验证离线多门派聊天链接快照着色
+	magChatText := fmt.Sprintf("#(%d,%d)*5%s", config.ClientPrototypeID(bagMagHelmet.TemplateID, bagMagHelmet.Quality), bagMagHelmet.InstanceID, magHelmetTpl.Name)
+	sessKunlun.Dispatch(chatSendPacket(2021, playerKunlun.Name, "", magChatText))
+	expectChatDelivery(t, qKunlun, 2021, playerKunlun.Name, "", magChatText, fmt.Sprintf("[世]%s说：%s", playerKunlun.Name, magChatText))
+	expectChatDelivery(t, qShushan, 2021, playerKunlun.Name, "", magChatText, fmt.Sprintf("[世]%s说：%s", playerKunlun.Name, magChatText))
+
+	if _, _, err := playerKunlun.RemoveBagItem(bagMagHelmet.InstanceID); err != nil {
+		t.Fatalf("移除昆仑背包法系头盔失败: %v", err)
+	}
+	assertContains("离线快照昆仑查看法系头盔", func() string { _, d, _ := app.GlobalChatItemLinks.LookupForViewer(int32(bagMagHelmet.InstanceID), 5); return d }(), "*9门派：*0昆仑派 *2蓬莱派 星魂殿 天玄宗")
+	assertContains("离线快照天玄查看法系头盔", func() string { _, d, _ := app.GlobalChatItemLinks.LookupForViewer(int32(bagMagHelmet.InstanceID), 8); return d }(), "*9门派：*2昆仑派 蓬莱派 星魂殿 *0天玄宗")
+	assertContains("离线快照蜀山查看法系头盔", queryDetail(sessShushan, qShushan, int32(bagMagHelmet.InstanceID)), "*9门派：*2昆仑派 蓬莱派 星魂殿 天玄宗")
+
+	// 蜀山玩家在聊天频道分享桃木剑，在线与离线后双方分别收到对应门派颜色
+	protoRef := config.ClientPrototypeID(sharedSword.TemplateID, sharedSword.Quality)
+	chatText := fmt.Sprintf("#(%d,%d)*5%s", protoRef, sharedSword.InstanceID, swordTpl.Name)
+	sessShushan.Dispatch(chatSendPacket(2021, playerShushan.Name, "", chatText))
+	expectChatDelivery(t, qShushan, 2021, playerShushan.Name, "", chatText, fmt.Sprintf("[世]%s说：%s", playerShushan.Name, chatText))
+	expectChatDelivery(t, qKunlun, 2021, playerShushan.Name, "", chatText, fmt.Sprintf("[世]%s说：%s", playerShushan.Name, chatText))
+
+	assertContains("在线蜀山查看分享桃木剑", queryDetail(sessShushan, qShushan, int32(sharedSword.InstanceID)), "*9门派：*0蜀山派")
+	assertContains("在线昆仑查看分享桃木剑", queryDetail(sessKunlun, qKunlun, int32(sharedSword.InstanceID)), "*9门派：*2蜀山派")
+
+	if _, _, err := playerShushan.RemoveBagItem(sharedSword.InstanceID); err != nil {
+		t.Fatalf("移除蜀山背包桃木剑失败: %v", err)
+	}
+	app.OnlinePlayers.UnregisterSession(9301, sessShushan, playerShushan)
+	app.GlobalSceneHub.Reset()
+	sessShushan.SyncSceneForTest()
+	sessKunlun.SyncSceneForTest()
+
+	assertContains("离线后蜀山查看分享桃木剑", queryDetail(sessShushan, qShushan, int32(sharedSword.InstanceID)), "*9门派：*0蜀山派")
+	assertContains("离线后昆仑查看分享桃木剑", queryDetail(sessKunlun, qKunlun, int32(sharedSword.InstanceID)), "*9门派：*2蜀山派")
+}
+
+// TestStaleTemplateHealingAndFallbackDetailAttributes 验证过期模板编号自动修复以及兜底详情完整展示十项基础属性（不混入宝石与资质加成）
+func TestStaleTemplateHealingAndFallbackDetailAttributes(t *testing.T) {
+	player := app.NewPlayer(nil, 9401, 0, 9401, "昆仑法尊", 51, 1, 100511)
+	player.Level = 120
+
+	staleWeapon := &app.Item{
+		InstanceID:    770001,
+		TemplateID:    1610050046,
+		Name:          "日月光华",
+		Type:          app.ItemTypeEquip,
+		Slot:          app.EquipSlotWeapon,
+		RequiredLevel: 100,
+		RequiredSect:  5,
+		Quality:       config.QualityImmortal,
+		Durability:    320,
+		MaxDurability: 320,
+		IsIdentified:  true,
+		Qualifications: []config.QualificationEntry{
+			{StatKey: "mag_atk", StatName: "法攻", TierName: "完美", Percent: 20},
+			{StatKey: "max_mp", StatName: "法力", TierName: "完美", Percent: 20},
+			{StatKey: "hit", StatName: "命中", TierName: "完美", Percent: 18},
+		},
+		Stats: app.CombatStats{
+			MagAtk: 669,
+			MaxMP:  127,
+			Hit:    125,
+		},
+		SocketCount: 6,
+		InlaidGems: []app.InlaidGem{
+			{SlotIndex: 1, GemID: -1991715191, Name: "五等法攻石", Level: 5, Bonus: app.CombatStats{MagAtk: 10}},
+		},
+	}
+	player.Equipment.Slots[int16(app.EquipSlotWeapon)] = staleWeapon
+
+	staleWeapon.SyncMetaFromTemplate()
+	if staleWeapon.TemplateID != 1610050047 {
+		t.Fatalf("历史过期模板编号应自动修复为 1610050047，实际: %d", staleWeapon.TemplateID)
+	}
+	_, healedDesc, ok := player.FormatItemDetailByInstanceID(staleWeapon.InstanceID)
+	if !ok {
+		t.Fatalf("未找到已修复武器日月光华的详情")
+	}
+	for _, want := range []string{"*9属性：*3法攻 +669", "法力 +127", "命中 +125"} {
+		if !strings.Contains(healedDesc, want) {
+			t.Fatalf("修复模板后的日月光华缺少期望属性 %q: %q", want, healedDesc)
+		}
+	}
+	if strings.Contains(healedDesc, "863") {
+		t.Fatalf("日月光华属性行不应混入资质/宝石总和 +863: %q", healedDesc)
+	}
+
+	customEquip := &app.Item{
+		InstanceID:    770002,
+		TemplateID:    99999901,
+		Name:          "自定义试炼法杖",
+		Type:          app.ItemTypeEquip,
+		Slot:          app.EquipSlotWeapon,
+		RequiredLevel: 100,
+		RequiredSect:  5,
+		Quality:       config.QualityImmortal,
+		Durability:    320,
+		MaxDurability: 320,
+		IsIdentified:  true,
+		Qualifications: []config.QualificationEntry{
+			{StatKey: "mag_atk", StatName: "法攻", TierName: "完美", Percent: 20},
+		},
+		Stats: app.CombatStats{
+			MagAtk: 500,
+			MaxMP:  120,
+			Hit:    95,
+			Dodge:  42,
+		},
+		InlaidGems: []app.InlaidGem{
+			{SlotIndex: 1, GemID: -1991715191, Name: "五等法攻石", Level: 5, Bonus: app.CombatStats{MagAtk: 50}},
+		},
+	}
+	player.Bag.Slots[0] = customEquip
+	_, fallbackDesc, ok := player.FormatItemDetailByInstanceID(customEquip.InstanceID)
+	if !ok {
+		t.Fatalf("未找到自定义兜底装备详情")
+	}
+	for _, want := range []string{"*9属性：*3法攻 +500", "法力 +120", "命中 +95", "闪避 +42"} {
+		if !strings.Contains(fallbackDesc, want) {
+			t.Fatalf("兜底装备详情缺少基础属性 %q: %q", want, fallbackDesc)
+		}
+	}
+	if strings.Contains(fallbackDesc, "+650") || strings.Contains(fallbackDesc, "+550") {
+		t.Fatalf("兜底装备属性行不应将宝石与资质累加值混入基础属性: %q", fallbackDesc)
+	}
+}
 

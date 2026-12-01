@@ -57,6 +57,11 @@ func (s *GameSession) OpenForgeWorkshop(npcDef *npc.Definition) bool {
 
 	s.skillPageOpen = false
 	s.skillDetailOpen = false
+	s.wuhunPageOpen = false
+	s.wuhunSubView = wuhunSubViewMain
+	s.mohunPageOpen = false
+	s.mohunSubView = mohunSubViewMain
+	s.advancedPageOpen = false
 	s.forgePageOpen = true
 	s.forgeDetailOpen = false
 	s.forgeTab = 0
@@ -364,13 +369,14 @@ func (s *GameSession) sendForgeItemDetail(item *Item) {
 		return
 	}
 
+	viewerSect := s.player.effectiveSectCode()
 	var protoID int32
 	var desc string
 	if item.Type == ItemTypeEquip || item.Slot != EquipSlotNone {
 		item.SyncMetaFromTemplate()
 		protoID = config.ClientPrototypeID(item.TemplateID, item.Quality)
 		if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil {
-			desc = tpl.FormatDetailDescriptionWithSockets(
+			desc = tpl.FormatDetailDescriptionForViewer(
 				item.Quality,
 				item.EnhanceLevel,
 				item.Durability,
@@ -378,16 +384,17 @@ func (s *GameSession) sendForgeItemDetail(item *Item) {
 				item.Qualifications,
 				item.SocketCount,
 				item.BuildSocketEntries(),
+				viewerSect,
 			)
 		} else {
-			desc = formatItemFallback(item)
+			desc = formatItemFallbackForViewer(item, viewerSect)
 		}
 	} else if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && gemTpl != nil {
 		protoID = item.TemplateID
 		desc = config.FormatGemDetailDescription(gemTpl, item.Count)
 	} else {
 		protoID = item.TemplateID
-		desc = formatItemFallback(item)
+		desc = formatItemFallbackForViewer(item, viewerSect)
 	}
 
 	resPkt := protocol.NewPacket(protocol.OpItemDetail)

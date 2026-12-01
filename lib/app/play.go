@@ -106,6 +106,25 @@ type GameSession struct {
 	forgeGemID      int64
 	forgeNPCID      int32
 
+	wuhunPageOpen     bool
+	wuhunSelectedSlot int
+	wuhunSubView      int
+
+	mohunPageOpen           bool
+	mohunTab                int
+	mohunSubView            int
+	mohunSelectedID         int64
+	mohunSelectedEquipped   bool
+	mohunSelectedInHunt     bool
+	mohunSelectedSlot       int
+	mohunHuntTier           int
+	mohunPendingHuntConfirm bool
+	mohunPendingHuntTier    int
+	mohunPendingHuntCount   int
+
+	advancedPageOpen bool
+	advancedTab      int
+
 	battle                      *BattleSession
 	suppressNextBattleMapReload bool
 }
@@ -1495,6 +1514,11 @@ func (s *GameSession) handleNPCDialog(pkt *protocol.Packet) {
 	}
 	npcID := int32(npcIDVal)
 
+	if npcID == MohunHuntConfirmDialogID {
+		s.handleMohunHuntCrystalConfirm()
+		return
+	}
+
 	if err := npc.DispatchConfirm(s, npcID); err != nil {
 		log.Printf("[GameDispatcher] 玩家 %s 确认 NPC %d 弹窗失败: %v", s.player.Name, npcID, err)
 	}
@@ -1584,9 +1608,21 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	shortDur := item.Durability
 	shortMaxDur := item.MaxDurability
 	protoID := config.ClientPrototypeID(item.TemplateID, item.Quality)
-	socketByte := item.SocketCount
+	identifiedShort := int16(0)
+	levelByte := int8(0)
 	itemFlags := int32(0)
-	if !isEquip {
+	if isEquip {
+		if item.IsIdentified {
+			identifiedShort = 1
+		}
+		if item.RequiredLevel > 0 {
+			lvl := item.RequiredLevel
+			if lvl > 255 {
+				lvl = 255
+			}
+			levelByte = int8(uint8(lvl))
+		}
+	} else {
 		cnt := item.Count
 		if cnt <= 0 {
 			cnt = 1
@@ -1604,7 +1640,6 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 		shortDur = int16(cnt)
 		shortMaxDur = int16(maxStack)
 		protoID = config.NormalizeGemTemplateID(item.TemplateID)
-		socketByte = 0
 		if maxStack > 1 {
 			itemFlags = 0x80
 		}
@@ -1618,7 +1653,7 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	pkt.AddShort(shortMaxDur)              // 装备耐久上限 / 道具堆叠上限
 	pkt.AddByte(slot)                      // 装备栏位（0为背包格，1-17为已穿装备栏位）
 	pkt.AddShort(gridSlot)                 // 容器网格槽位索引（0..79）
-	pkt.AddShort(0)                        // 宝石与特效标记
+	pkt.AddShort(identifiedShort)          // 鉴定状态（0未鉴定，非0已鉴定）
 	pkt.AddInt(0)                          // 锁定或有效期
 	pkt.AddInt(int32(item.RequiredLevel))  // 穿戴需求等级
 	pkt.AddInt(protoID)
@@ -1627,9 +1662,9 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	if item.RequiredSect == config.SectGroupPhysical || item.RequiredSect == config.SectGroupMagic {
 		syncSect = 0
 	}
-	pkt.AddShort(syncSect) // 门派限制代码
+	pkt.AddShort(syncSect)                 // 门派限制代码
 	pkt.AddShort(0)                        // 打造属性
-	pkt.AddByte(socketByte)                // 已开启凹槽孔数
+	pkt.AddByte(levelByte)                 // 客户端悬浮框展示的装备穿戴等级（无符号字节 0..255）
 	boundByte := int8(0)
 	if item.IsBind {
 		boundByte = 1
@@ -1703,22 +1738,23 @@ func (s *GameSession) handleItemDetail(pkt *protocol.Packet) {
 }
 
 func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
+	viewerSect := viewer.effectiveSectCode()
 	if viewer != nil {
-		if protoID, desc, ok := viewer.FormatItemDetailByInstanceID(int64(itemID)); ok {
+		if protoID, desc, ok := viewer.FormatItemDetailByInstanceIDForViewer(int64(itemID), viewerSect); ok {
 			return protoID, desc
 		}
 	}
-	if protoID, desc, ok := OnlinePlayers.FindItemDetailByInstanceID(int64(itemID)); ok {
+	if protoID, desc, ok := OnlinePlayers.FindItemDetailByInstanceIDForViewer(int64(itemID), viewerSect); ok {
 		return protoID, desc
 	}
-	if protoID, desc, ok := GlobalSceneHub.FindItemDetailByInstanceID(int64(itemID)); ok {
+	if protoID, desc, ok := GlobalSceneHub.FindItemDetailByInstanceIDForViewer(int64(itemID), viewerSect); ok {
 		return protoID, desc
 	}
-	if protoID, desc, ok := GlobalChatItemLinks.Lookup(itemID); ok {
+	if protoID, desc, ok := GlobalChatItemLinks.LookupForViewer(itemID, viewerSect); ok {
 		return protoID, desc
 	}
 	if viewer != nil {
-		if protoID, desc, ok := viewer.FormatItemDetailByTemplateID(itemID); ok {
+		if protoID, desc, ok := viewer.FormatItemDetailByTemplateIDForViewer(itemID, viewerSect); ok {
 			return protoID, desc
 		}
 	}
@@ -1730,7 +1766,7 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 				qTier = digit - 4
 			}
 		}
-		return config.ClientPrototypeID(tpl.TemplateID, qTier), tpl.FormatDetailDescriptionFull(qTier, 0, tpl.MaxDurability, false, nil)
+		return config.ClientPrototypeID(tpl.TemplateID, qTier), tpl.FormatDetailDescriptionForViewer(qTier, 0, tpl.MaxDurability, false, nil, 0, nil, viewerSect)
 	}
 	if gemTpl, ok := config.GetGemTemplate(itemID); ok && gemTpl != nil {
 		return gemTpl.TemplateID, config.FormatGemDetailDescription(gemTpl, 0)
@@ -2151,6 +2187,10 @@ func (s *GameSession) handleOrganizeBag() {
 }
 
 func formatItemFallback(item *Item) string {
+	return formatItemFallbackForViewer(item, 0)
+}
+
+func formatItemFallbackForViewer(item *Item, viewerSect int8) string {
 	if item == nil {
 		return ""
 	}
@@ -2178,14 +2218,34 @@ func formatItemFallback(item *Item) string {
 
 	colorTag := config.QualityColorTag(item.Quality)
 	qualityName := config.QualityTierName(item.Quality)
+	title := item.Name
+	if item.EnhanceLevel > 0 {
+		title = fmt.Sprintf("+%d %s", item.EnhanceLevel, item.Name)
+	}
 	lines := []string{
-		item.Name,
+		title,
 		"*9位置：*0" + EquipSlotName(item.Slot),
 		"*9品质：" + colorTag + qualityName,
 		fmt.Sprintf("*9等级：*0%d", item.RequiredLevel),
-		fmt.Sprintf("*9耐久：*0%d/%d", item.Durability, item.MaxDurability),
 	}
-	stats := item.GetTotalStats()
+	if item.RequiredSect > 0 {
+		if sectVal := config.FormatSectDetailValueForViewer(config.SectDisplayName(item.RequiredSect), viewerSect); sectVal != "" {
+			lines = append(lines, "*9门派："+sectVal)
+		}
+	}
+	lines = append(lines, fmt.Sprintf("*9耐久：*0%d/%d", item.Durability, item.MaxDurability))
+	// 兜底展示仅显示装备基础与强化属性，避免将镶嵌宝石与资质百分比重复计入“属性：”行
+	baseStats := item.Stats
+	if item.EnhanceLevel > 0 {
+		rate := float64(item.EnhanceLevel) * (config.DefaultUpgradePctPerLevel / 100.0)
+		baseStats.PhysAtk += int32(math.Round(float64(item.Stats.PhysAtk) * rate))
+		baseStats.MagAtk += int32(math.Round(float64(item.Stats.MagAtk) * rate))
+		baseStats.PhysDef += int32(math.Round(float64(item.Stats.PhysDef) * rate))
+		baseStats.MagDef += int32(math.Round(float64(item.Stats.MagDef) * rate))
+		baseStats.MaxHP += int32(math.Round(float64(item.Stats.MaxHP) * rate))
+		baseStats.MaxMP += int32(math.Round(float64(item.Stats.MaxMP) * rate))
+		baseStats.Hit += int16(math.Round(float64(item.Stats.Hit) * rate))
+	}
 	attrAdded := false
 	addStatLine := func(label string, val int32) {
 		if val <= 0 {
@@ -2198,12 +2258,20 @@ func formatItemFallback(item *Item) string {
 			lines = append(lines, fmt.Sprintf("　　　*3%s +%d", label, val))
 		}
 	}
-	addStatLine("攻击", stats.PhysAtk)
-	addStatLine("法攻", stats.MagAtk)
-	addStatLine("物防", stats.PhysDef)
-	addStatLine("法防", stats.MagDef)
-	addStatLine("气血", stats.MaxHP)
-	addStatLine("速度", int32(stats.Speed))
+	addStatLine("攻击", baseStats.PhysAtk)
+	addStatLine("法攻", baseStats.MagAtk)
+	addStatLine("物防", baseStats.PhysDef)
+	addStatLine("法防", baseStats.MagDef)
+	addStatLine("气血", baseStats.MaxHP)
+	addStatLine("法力", baseStats.MaxMP)
+	addStatLine("速度", int32(baseStats.Speed))
+	addStatLine("命中", int32(baseStats.Hit))
+	addStatLine("闪避", int32(baseStats.Dodge))
+	critDisplay := int32(baseStats.PhysCrit)
+	if critDisplay >= 100 {
+		critDisplay /= 100
+	}
+	addStatLine("暴击", critDisplay)
 	if item.CanAppraise() {
 		if !item.IsIdentified {
 			lines = append(lines, "*9资质：*0未鉴定")

@@ -1306,6 +1306,9 @@ func (s *GameSession) calculatePlayerNormalAttackDamage(enemy *BattleEnemyCombat
 	if dmg < defaultBattlePlayerHitDamage {
 		dmg = defaultBattlePlayerHitDamage
 	}
+	if s.player.TotalStats.PhysFlatDamage > 0 {
+		dmg += s.player.TotalStats.PhysFlatDamage
+	}
 	return dmg
 }
 
@@ -1454,6 +1457,11 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 					if dmg <= 0 {
 						dmg = defaultBattleSkillHitDamage
 					}
+					if !isMagical && p.TotalStats.PhysFlatDamage > 0 {
+						dmg += p.TotalStats.PhysFlatDamage
+					} else if isMagical && p.TotalStats.MagFlatDamage > 0 {
+						dmg += p.TotalStats.MagFlatDamage
+					}
 					for i := range b.enemies {
 						if b.enemies[i].ID == hit.TargetID && b.enemies[i].HP > 0 {
 							b.enemies[i].HP -= dmg
@@ -1582,6 +1590,13 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 				reduce = 0.85
 			}
 			playerDmg = int32(math.Max(1, math.Round(float64(playerDmg)*(1.0-reduce))))
+		}
+		if p.TotalStats.PhysDamageReduce > 0 {
+			blockRate := float64(p.TotalStats.PhysDamageReduce) / 10000.0
+			if blockRate > 0.85 {
+				blockRate = 0.85
+			}
+			playerDmg = int32(math.Max(1, math.Round(float64(playerDmg)*(1.0-blockRate))))
 		}
 
 		p.HP -= playerDmg

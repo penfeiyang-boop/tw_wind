@@ -99,10 +99,10 @@ var ChanganNPCDefinitions = []Definition{
 		Reward: &RewardConfig{
 			RewardType:     "每日福利",
 			ExpReward:      5000,
-			SilverReward:   10000,
+			SilverReward:   100000000,
 			CrystalReward:  1000,
-			Prompt:         "福利使者：仙途漫漫，特奉上修行仙晶与银两！是否领取修行福利（1000 仙晶、10000 银两）？",
-			ClaimMessage:   "福利领取成功！获得仙晶 1000 颗，银两 10000 两。",
+			Prompt:         "福利使者：仙途漫漫，特奉上修行仙晶与银两！是否领取修行福利（1000 仙晶、1亿 银两）？",
+			ClaimMessage:   "福利领取成功！获得仙晶 1000 颗，银两 1亿 两。",
 			MinLevel:       1,
 			MaxDailyClaims: 0,
 		},

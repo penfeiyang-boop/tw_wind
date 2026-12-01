@@ -451,6 +451,68 @@ func RequiredSectDetailText(requiredSect string) string {
 	}
 }
 
+// SectDetailColorTag 返回物品详情中门派限制文案的颜色控制符（本门派可穿戴为白色 *0，跨门派禁止穿戴为红色 *2）
+func SectDetailColorTag(requiredSect int8, viewerSect int8) string {
+	if requiredSect > 0 && viewerSect > 0 && !CanSectEquip(requiredSect, viewerSect) {
+		return "*2"
+	}
+	return "*0"
+}
+
+// FormatSectDetailValueForViewer 按查看者门派将装备门派限制中的各个门派名分别着色，所属门派标白 (*0)，其余门派标红 (*2)
+func FormatSectDetailValueForViewer(requiredSect string, viewerSect int8) string {
+	sectText := RequiredSectDetailText(requiredSect)
+	if sectText == "" {
+		return ""
+	}
+	if viewerSect <= 0 {
+		return "*0" + sectText
+	}
+	parts := strings.Fields(sectText)
+	if len(parts) == 0 {
+		return "*0" + sectText
+	}
+	var b strings.Builder
+	curTag := ""
+	for i, name := range parts {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		partCode := ParseSectCode(name)
+		tag := "*2"
+		if partCode == 0 || partCode == viewerSect {
+			tag = "*0"
+		}
+		if tag != curTag {
+			b.WriteString(tag)
+			curTag = tag
+		}
+		b.WriteString(name)
+	}
+	return b.String()
+}
+
+// ApplyViewerSectColor 按查看者门派将已格式化的物品详情中的门派颜色控制符切换为逐门派标白或标红
+func ApplyViewerSectColor(desc string, requiredSect int8, viewerSect int8) string {
+	if desc == "" || requiredSect <= 0 {
+		return desc
+	}
+	const prefix = "*9门派："
+	idx := strings.Index(desc, prefix)
+	if idx == -1 {
+		return desc
+	}
+	sectVal := FormatSectDetailValueForViewer(SectDisplayName(requiredSect), viewerSect)
+	if sectVal == "" {
+		return desc
+	}
+	end := len(desc)
+	if nextSep := strings.IndexByte(desc[idx:], '_'); nextSep != -1 {
+		end = idx + nextSep
+	}
+	return desc[:idx] + prefix + sectVal + desc[end:]
+}
+
 // ClientPrototypeID 将标准装备模板编号与当前品质合成为客户端识别的品质外观编号
 // 天问客户端依据万位数字 5 至 9 绘制白、绿、蓝、紫、橙金边框
 func ClientPrototypeID(templateID int32, qualityTier int8) int32 {
@@ -548,6 +610,11 @@ func (t *EquipmentTemplate) FormatDetailDescriptionFull(qualityTier int8, enhanc
 
 // FormatDetailDescriptionWithSockets 构建包含装备基础属性、鉴定资质与凹槽宝石信息的完整物品信息文本（OpCode 1032）
 func (t *EquipmentTemplate) FormatDetailDescriptionWithSockets(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry) string {
+	return t.FormatDetailDescriptionForViewer(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, 0)
+}
+
+// FormatDetailDescriptionForViewer 按查看者门派编码构建装备详情文本，匹配门派的限制文案显示白色，其余门派显示红色
+func (t *EquipmentTemplate) FormatDetailDescriptionForViewer(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8) string {
 	if qualityTier < QualityCommon {
 		qualityTier = ParseQualityTier(t.Quality)
 	}
@@ -569,8 +636,8 @@ func (t *EquipmentTemplate) FormatDetailDescriptionWithSockets(qualityTier int8,
 	lines = append(lines, "*9品质："+colorTag+qualityName)
 	lines = append(lines, fmt.Sprintf("*9等级：*0%d", t.RequiredLevel))
 
-	if sectText := RequiredSectDetailText(t.RequiredSect); sectText != "" {
-		lines = append(lines, "*9门派：*0"+sectText)
+	if sectVal := FormatSectDetailValueForViewer(t.RequiredSect, viewerSect); sectVal != "" {
+		lines = append(lines, "*9门派："+sectVal)
 	}
 
 	dur := currentDurability
@@ -713,6 +780,37 @@ func GetEquipmentTemplate(templateID int32) (*EquipmentTemplate, bool) {
 				}
 			}
 		}
+	}
+	return nil, false
+}
+
+// FindEquipmentTemplateByMeta 根据装备名称、槽位与需求等级检索最新装备模板，用于修复历史存档的过期模板编号
+func FindEquipmentTemplateByMeta(name string, slot int8, reqLevel int16) (*EquipmentTemplate, bool) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, false
+	}
+
+	equipMu.RLock()
+	defer equipMu.RUnlock()
+
+	var matched *EquipmentTemplate
+	for _, tpl := range equipmentTemplates {
+		if tpl == nil || tpl.Name != trimmed {
+			continue
+		}
+		if slot > 0 && tpl.Slot != slot {
+			continue
+		}
+		if reqLevel > 0 && tpl.RequiredLevel != reqLevel {
+			continue
+		}
+		if matched == nil || tpl.TemplateID < matched.TemplateID {
+			matched = tpl
+		}
+	}
+	if matched != nil {
+		return matched, true
 	}
 	return nil, false
 }

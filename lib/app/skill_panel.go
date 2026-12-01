@@ -296,6 +296,11 @@ func (s *GameSession) openSkillPage() {
 	s.ensureCharacterSkills()
 	s.forgePageOpen = false
 	s.forgeDetailOpen = false
+	s.wuhunPageOpen = false
+	s.wuhunSubView = wuhunSubViewMain
+	s.mohunPageOpen = false
+	s.mohunSubView = mohunSubViewMain
+	s.advancedPageOpen = false
 	s.skillListTab = 0
 	s.skillListPage = 0
 	s.skillPageOpen = true
@@ -854,6 +859,20 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 			s.forgeTargetID = 0
 			return
 		}
+		if resourceID == WuhunFormID || resourceID == WuhunFormBase {
+			s.wuhunPageOpen = false
+			s.wuhunSubView = wuhunSubViewMain
+			return
+		}
+		if resourceID == MohunFormID || resourceID == MohunFormBase || resourceID == LiemoFormID {
+			s.mohunPageOpen = false
+			s.mohunSubView = mohunSubViewMain
+			return
+		}
+		if resourceID == AdvancedFormID || resourceID == AdvancedFormBase {
+			s.advancedPageOpen = false
+			return
+		}
 		s.skillPageOpen = false
 		s.skillDetailOpen = false
 		return
@@ -864,7 +883,46 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 		return
 	}
 
-	if isForgeFormResource(resourceID) || (s.forgePageOpen && !isSkillPageResource(resourceID)) {
+	if resourceID == WuhunMenuResource {
+		s.OpenWuhunPanel()
+		return
+	}
+
+	if resourceID == MohunMenuResource {
+		tab := mohunTabPlayerIdx
+		if extra == 1 {
+			tab = mohunTabPetIdx
+		}
+		s.OpenMohunPanelOnTab(tab)
+		return
+	}
+
+	if resourceID == LiemoMenuResource {
+		s.OpenMohunHuntPage()
+		return
+	}
+
+	if resourceID == AdvancedMenuResource {
+		s.OpenAdvancedPanel()
+		return
+	}
+
+	if isAdvancedFormResource(resourceID) || (s.advancedPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isMohunFormResource(resourceID)) {
+		s.handleAdvancedUIForm(subCmd, resourceID)
+		return
+	}
+
+	if isMohunFormResource(resourceID) || (s.mohunPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isAdvancedFormResource(resourceID)) {
+		s.handleMohunUIForm(pkt, subCmd, resourceID, extra)
+		return
+	}
+
+	if isWuhunFormResource(resourceID) || (s.wuhunPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isAdvancedFormResource(resourceID)) {
+		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
+		return
+	}
+
+	if isForgeFormResource(resourceID) || (s.forgePageOpen && !isSkillPageResource(resourceID) && !isAdvancedFormResource(resourceID)) {
 		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 		return
 	}

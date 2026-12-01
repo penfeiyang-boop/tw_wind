@@ -49,6 +49,12 @@ type teamFighter struct {
 	magDef                int32
 	physCrit              int16
 	magCrit               int16
+	physCritResist        int16
+	magCritResist         int16
+	physDamageReduce      int16
+	magDamageReduce       int16
+	physFlatDamage        int32
+	magFlatDamage         int32
 	speed                 int16
 	buffs                 []ActiveBuff
 	toggleSkill           string
@@ -155,9 +161,15 @@ func newTeamFighterFromPlayer(sess *GameSession, p *Player, pos int16) *teamFigh
 		magAtk:      magAtk,
 		physDef:     p.TotalStats.PhysDef,
 		magDef:      p.TotalStats.MagDef,
-		physCrit:    p.TotalStats.PhysCrit,
-		magCrit:     p.TotalStats.MagCrit,
-		speed:       speed,
+		physCrit:         p.TotalStats.PhysCrit,
+		magCrit:          p.TotalStats.MagCrit,
+		physCritResist:   p.TotalStats.PhysCritResist,
+		magCritResist:    p.TotalStats.MagCritResist,
+		physDamageReduce: p.TotalStats.PhysDamageReduce,
+		magDamageReduce:  p.TotalStats.MagDamageReduce,
+		physFlatDamage:   p.TotalStats.PhysFlatDamage,
+		magFlatDamage:    p.TotalStats.MagFlatDamage,
+		speed:            speed,
 	}
 }
 
@@ -1035,6 +1047,11 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]teamOutboundPacket, f *
 					if dmg <= 0 {
 						dmg = defaultBattleSkillHitDamage
 					}
+					if !isMagical && f.physFlatDamage > 0 {
+						dmg += f.physFlatDamage
+					} else if isMagical && f.magFlatDamage > 0 {
+						dmg += f.magFlatDamage
+					}
 					for i := range tb.enemies {
 						if tb.enemies[i].ID == hit.TargetID && tb.enemies[i].HP > 0 {
 							tb.enemies[i].HP -= dmg
@@ -1106,6 +1123,9 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]teamOutboundPacket, f *
 		dmg := buffed.PhysicalAttack - def/2 + int32(f.level)*12
 		if dmg < defaultBattlePlayerHitDamage {
 			dmg = defaultBattlePlayerHitDamage
+		}
+		if f.physFlatDamage > 0 {
+			dmg += f.physFlatDamage
 		}
 		enemy.HP -= dmg
 		effCode := battleNormalEffectCode
@@ -1191,6 +1211,13 @@ func (tb *TeamBattle) executeEnemiesTurnLocked(out *[]teamOutboundPacket) {
 				reduce = 0.85
 			}
 			playerDmg = int32(math.Max(1, math.Round(float64(playerDmg)*(1.0-reduce))))
+		}
+		if target.physDamageReduce > 0 {
+			blockRate := float64(target.physDamageReduce) / 10000.0
+			if blockRate > 0.85 {
+				blockRate = 0.85
+			}
+			playerDmg = int32(math.Max(1, math.Round(float64(playerDmg)*(1.0-blockRate))))
 		}
 
 		target.hp -= playerDmg

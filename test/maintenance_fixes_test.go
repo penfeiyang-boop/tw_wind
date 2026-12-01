@@ -240,7 +240,7 @@ func TestDailyRewardMaxClaimsAndPersistence(t *testing.T) {
 			t.Fatalf("第 %d 次领取福利使者奖励失败: %v", i, err)
 		}
 	}
-	if player.Wealth.ImmortalCrystals != 3000 || player.Wealth.SilverCoins != 30000 {
+	if player.Wealth.ImmortalCrystals != 3000 || player.Wealth.SilverCoins != 300000000 {
 		t.Fatalf("福利使者 3 次领取累计收益异常: crystals=%d silver=%d", player.Wealth.ImmortalCrystals, player.Wealth.SilverCoins)
 	}
 
@@ -255,8 +255,8 @@ func TestDailyRewardMaxClaimsAndPersistence(t *testing.T) {
 			t.Fatalf("第 %d 次领取升级导师奖励失败: %v", i, err)
 		}
 	}
-	if player.Wealth.SilverCoins != 37500 {
-		t.Fatalf("升级导师 3 次领取后银两异常: got=%d want=37500", player.Wealth.SilverCoins)
+	if player.Wealth.SilverCoins != 300007500 {
+		t.Fatalf("升级导师 3 次领取后银两异常: got=%d want=300007500", player.Wealth.SilverCoins)
 	}
 	if wantExp := initialExp + 3*5000 + 3*10000000; player.Exp != wantExp {
 		t.Fatalf("升级导师 3 次领取后经验异常: got=%d want=%d", player.Exp, wantExp)
@@ -308,7 +308,7 @@ func TestDailyRewardMaxClaimsAndPersistence(t *testing.T) {
 	if err := npc.DispatchConfirm(restoredBridge, 70024); err != nil {
 		t.Fatalf("重登后领取升级导师失败: %v", err)
 	}
-	if restored.Wealth.ImmortalCrystals != 4100 || restored.Wealth.SilverCoins != 50000 {
+	if restored.Wealth.ImmortalCrystals != 4100 || restored.Wealth.SilverCoins != 400010000 {
 		t.Fatalf("重登后继续无限领取收益异常: crystals=%d silver=%d", restored.Wealth.ImmortalCrystals, restored.Wealth.SilverCoins)
 	}
 	if wantExp := initialExp + 4*5000 + 4*10000000; restored.Exp != wantExp {

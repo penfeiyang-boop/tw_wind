@@ -574,20 +574,36 @@ func TestChanganCraftMasterNPCAndSQLiteRoundTrip(t *testing.T) {
 	var sawLevel10Sync bool
 	for _, p := range lvlUpPkts {
 		if p.OpCode == protocol.OpInventorySync {
+			identVal, _ := p.GetInteger(7)
 			reqLvl, _ := p.GetInteger(9)
 			nameVal, _ := p.GetString(11)
-			if int16(reqLvl) == 10 && nameVal == "铁剑" {
+			lvlByte, _ := p.GetInteger(14)
+			if int16(reqLvl) == 10 && nameVal == "铁剑" && lvlByte == 10 && identVal == 0 {
 				sawLevel10Sync = true
 			}
 		}
 	}
 	if !sawLevel10Sync {
-		t.Fatalf("点击升级后未同步新的 10 级铁剑装备数据")
+		t.Fatalf("点击升级后未同步新的 10 级铁剑装备数据（含未鉴定状态与等级字节）")
 	}
 
-	// 点击“鉴定”一次：仙品装备应生成 攻击/命中 两条资质（仅限 优质/卓越/完美 9%~20%）
+	// 开启凹槽后再点击“鉴定”一次：同步包应发送已鉴定标记 1 且等级字节保持 10（不会被凹槽数覆盖）
+	_ = clickForgeBtn(app.ForgeBtnSocket)
 	appraisePkts := clickForgeBtn(app.ForgeBtnAppraise)
 	assertNoTeleportPackets("鉴定", appraisePkts)
+	var sawIdentifiedSync bool
+	for _, p := range appraisePkts {
+		if p.OpCode == protocol.OpInventorySync {
+			identVal, _ := p.GetInteger(7)
+			lvlByte, _ := p.GetInteger(14)
+			if identVal == 1 && lvlByte == 10 {
+				sawIdentifiedSync = true
+			}
+		}
+	}
+	if !sawIdentifiedSync {
+		t.Fatalf("点击鉴定后同步包未携带已鉴定标记或等级字节被凹槽数覆盖")
+	}
 
 	// 验证最终留在背包中的装备数据
 	var forgedItem *app.Item

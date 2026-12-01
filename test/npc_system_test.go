@@ -260,6 +260,9 @@ func TestRewardActionAndConfirm(t *testing.T) {
 	if player.Wealth.ImmortalCrystals != 1000 {
 		t.Errorf("福利仙晶未生效，期望 1000，实际: %d", player.Wealth.ImmortalCrystals)
 	}
+	if player.Wealth.SilverCoins != 100000500 {
+		t.Errorf("福利银两未生效，期望 100000500，实际: %d", player.Wealth.SilverCoins)
+	}
 }
 
 // TestRealmActionAndTeleport 验证秘境引渡与传送类 NPC 跨场景调度

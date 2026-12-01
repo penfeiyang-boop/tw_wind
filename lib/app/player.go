@@ -196,6 +196,8 @@ type CombatStats struct {
 	DamageReduce     int16 // 全系最终减伤比例，万分比单位
 	PhysDamageReduce int16 // 物理伤害减免比例，万分比单位
 	MagDamageReduce  int16 // 法术伤害减免比例，万分比单位
+	PhysFlatDamage   int32 // 物理致伤固定附加伤害点数
+	MagFlatDamage    int32 // 法术致伤固定附加伤害点数
 
 	HPRegen int32 // 回合初气血自然回复量
 	MPRegen int32 // 回合初法力自然回复量
@@ -263,6 +265,8 @@ func (s *CombatStats) Add(other CombatStats) {
 	s.DamageReduce += other.DamageReduce
 	s.PhysDamageReduce += other.PhysDamageReduce
 	s.MagDamageReduce += other.MagDamageReduce
+	s.PhysFlatDamage += other.PhysFlatDamage
+	s.MagFlatDamage += other.MagFlatDamage
 	s.HPRegen += other.HPRegen
 	s.MPRegen += other.MPRegen
 	s.LightningCrit += other.LightningCrit
@@ -482,6 +486,14 @@ func (item *Item) SyncMetaFromTemplate() {
 		migrated = true
 	}
 	tpl, ok := config.GetEquipmentTemplate(item.TemplateID)
+	if (!ok || tpl == nil) && item.Name != "" && item.Slot != EquipSlotNone {
+		if matched, found := config.FindEquipmentTemplateByMeta(item.Name, int8(item.Slot), item.RequiredLevel); found && matched != nil {
+			item.TemplateID = matched.TemplateID
+			tpl = matched
+			ok = true
+			migrated = true
+		}
+	}
 	if !ok || tpl == nil {
 		return
 	}
@@ -685,6 +697,16 @@ func (inv *Inventory) GetBonusStats() CombatStats {
 	return total
 }
 
+// GetSlotItem 线程安全地返回指定装备栏位当前穿戴的物品指针
+func (inv *Inventory) GetSlotItem(slot EquipSlot) *Item {
+	if inv == nil {
+		return nil
+	}
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+	return inv.Slots[int16(slot)]
+}
+
 // GetBonusPoints 计算并汇总当前容器中所有装备附带的五维加点点数
 func (inv *Inventory) GetBonusPoints() StatPoints {
 	inv.mu.RLock()
@@ -704,22 +726,75 @@ func (inv *Inventory) GetBonusPoints() StatPoints {
 	return total
 }
 
-// MartialSoul 武魂系统
+// MartialSoul 武魂系统，维护十三星宿等级、当前套装档位与附体属性
 type MartialSoul struct {
 	SoulID    int32          // 武魂编号
 	Name      string         // 武魂名称
-	Stage     int8           // 觉醒阶数
-	Star      int8           // 武魂星级
+	Stage     int16          // 当前武魂套装档位
+	Star      int16          // 最高武魂槽位等级
+	SlotStars []int16        // 十三件武魂槽位当前等级
 	Bonus     CombatStats    // 附体属性
 	Skills    []int32        // 觉醒招式
 	ExtFields map[string]any // 扩展参数
 }
 
+// GetBonusStats 返回武魂系统当前缓存的装备部位百分比属性加成
 func (ms *MartialSoul) GetBonusStats() CombatStats {
 	if ms == nil {
 		return CombatStats{}
 	}
 	return ms.Bonus
+}
+
+// EnsureMartialSoul 确保角色持有完整十三星宿槽位的武魂数据结构
+func (p *Player) EnsureMartialSoul() *MartialSoul {
+	if p == nil {
+		return nil
+	}
+	if p.Soul == nil {
+		p.Soul = &MartialSoul{
+			SoulID: 1,
+			Name:   "天梁",
+		}
+	}
+	if len(p.Soul.SlotStars) < WuhunSlotCount {
+		padded := make([]int16, WuhunSlotCount)
+		copy(padded, p.Soul.SlotStars)
+		p.Soul.SlotStars = padded
+	} else if len(p.Soul.SlotStars) > WuhunSlotCount {
+		p.Soul.SlotStars = p.Soul.SlotStars[:WuhunSlotCount]
+	}
+	p.SyncMartialSoulSummary()
+	return p.Soul
+}
+
+// SyncMartialSoulSummary 根据十三槽位等级同步武魂名称、套装档位与附体装备百分比加成
+func (p *Player) SyncMartialSoulSummary() {
+	if p == nil || p.Soul == nil {
+		return
+	}
+	ms := p.Soul
+	var maxLevel int16
+	var maxSlot int
+	for idx, lvl := range ms.SlotStars {
+		if lvl < 0 {
+			ms.SlotStars[idx] = 0
+			lvl = 0
+		} else if lvl > WuhunMaxLevel {
+			ms.SlotStars[idx] = WuhunMaxLevel
+			lvl = WuhunMaxLevel
+		}
+		if lvl > maxLevel {
+			maxLevel = lvl
+			maxSlot = idx
+		}
+	}
+	ms.Stage = WuhunSetTier(ms.SlotStars)
+	ms.Star = maxLevel
+	if maxSlot >= 0 && maxSlot < len(WuhunSlotDefs) {
+		ms.Name = WuhunSlotDefs[maxSlot].StarName
+	}
+	ms.Bonus = ComputeWuhunEquipmentBonus(p.Equipment, ms.SlotStars)
 }
 
 // Wing 羽翼翅膀系统，对应协议 1603 的三层羽翼模型外观与绝技
@@ -828,6 +903,7 @@ type Wealth struct {
 	SilverCoins       int64 // 银两，日常可交易流通货币
 	ReserveCoins      int64 // 储备金，专用绑定消费货币，仅能用于招式精进与突破
 	ImmortalCrystals  int32 // 仙晶，充值元宝
+	TongBao           int32 // 通宝（通宝禄），可用于猎魔等消费
 	RechargePoints    int32 // 充值累计积分
 	Cultivation       int32 // 修为点数，用于提升门派技能等级
 	Stamina           int16 // 当前体力，用于烹饪做菜、炼药、打造装备
@@ -1031,6 +1107,7 @@ type Player struct {
 	Mounts       []*Mount     // 坐骑列表
 	CurrentMount *Mount       // 当前坐骑
 	Soul         *MartialSoul // 觉醒武魂
+	Mohun        *MohunSystem // 魔魂系统
 	Wing         *Wing        // 羽翼翅膀
 
 	// 财富与日常模块
@@ -1305,7 +1382,15 @@ func (p *Player) computeTotalStatsLocked() CombatStats {
 	}
 
 	if p.Soul != nil {
-		total.Add(p.Soul.GetBonusStats())
+		if len(p.Soul.SlotStars) > 0 {
+			total.Add(ComputeWuhunEquipmentBonus(p.Equipment, p.Soul.SlotStars))
+		} else {
+			total.Add(p.Soul.Bonus)
+		}
+	}
+
+	if p.Mohun != nil {
+		total.Add(ComputeMohunEquippedBonus(p.Mohun))
 	}
 
 	if p.Wing != nil {
@@ -1344,6 +1429,11 @@ func (p *Player) computeTotalStatsLocked() CombatStats {
 	}
 	if total.MaxMPPercent > 0 {
 		total.MaxMP += int32(math.Round(float64(total.MaxMP) * float64(total.MaxMPPercent) / 10000.0))
+	}
+
+	// 累加武魂套装对五项核心属性的百分比增幅
+	if p.Soul != nil && len(p.Soul.SlotStars) > 0 {
+		ApplyWuhunSetBonus(&total, WuhunSetTier(p.Soul.SlotStars))
 	}
 
 	return total
@@ -1572,6 +1662,11 @@ func (pm *PlayerManager) CloseAllSessions() {
 
 // FindItemDetailByInstanceID 在全部在线角色中按物品精确流水号查找并格式化物品详情
 func (pm *PlayerManager) FindItemDetailByInstanceID(id int64) (int32, string, bool) {
+	return pm.FindItemDetailByInstanceIDForViewer(id, 0)
+}
+
+// FindItemDetailByInstanceIDForViewer 在全部在线角色中按精确流水号查找并按查看者门派渲染物品详情
+func (pm *PlayerManager) FindItemDetailByInstanceIDForViewer(id int64, viewerSect int8) (int32, string, bool) {
 	if pm == nil || id <= 0 {
 		return 0, "", false
 	}
@@ -1586,7 +1681,7 @@ func (pm *PlayerManager) FindItemDetailByInstanceID(id int64) (int32, string, bo
 	pm.mu.RUnlock()
 
 	for _, p := range online {
-		if protoID, desc, ok := p.FormatItemDetailByInstanceID(id); ok {
+		if protoID, desc, ok := p.FormatItemDetailByInstanceIDForViewer(id, viewerSect); ok {
 			return protoID, desc, true
 		}
 	}
@@ -1673,6 +1768,31 @@ func (p *Player) DeductCrystals(amount int32) bool {
 		return false
 	}
 	p.Wealth.ImmortalCrystals -= amount
+	return true
+}
+
+// GetTongBao 获取玩家当前所持通宝余额
+func (p *Player) GetTongBao() int32 {
+	return p.Wealth.TongBao
+}
+
+// AddTongBao 增加玩家通宝余额
+func (p *Player) AddTongBao(amount int32) {
+	if amount <= 0 {
+		return
+	}
+	p.Wealth.TongBao += amount
+}
+
+// DeductTongBao 扣除玩家通宝，余额不足时返回 false
+func (p *Player) DeductTongBao(amount int32) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p.Wealth.TongBao < amount {
+		return false
+	}
+	p.Wealth.TongBao -= amount
 	return true
 }
 
@@ -2461,8 +2581,34 @@ func (p *Player) FindItem(id int64) (*Item, bool, int16, bool) {
 	return nil, false, 0, false
 }
 
+func (p *Player) effectiveSectCode() int8 {
+	if p == nil {
+		return 0
+	}
+	if p.SectCode > 0 {
+		return p.SectCode
+	}
+	if p.SectID >= 10 {
+		return int8(p.SectID / 10)
+	}
+	return 0
+}
+
+func resolveItemRequiredSect(item *Item) int8 {
+	if item == nil {
+		return 0
+	}
+	if item.RequiredSect > 0 {
+		return item.RequiredSect
+	}
+	if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil {
+		return config.ParseSectCode(tpl.RequiredSect)
+	}
+	return 0
+}
+
 // formatItemDetailSnapshot 以只读方式构建单个物品的原型编号与详情文案，不修改物品状态以保证读锁安全
-func formatItemDetailSnapshot(item *Item) (int32, string) {
+func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 	if item == nil {
 		return 0, ""
 	}
@@ -2470,11 +2616,19 @@ func formatItemDetailSnapshot(item *Item) (int32, string) {
 		return item.TemplateID, config.FormatGemDetailDescription(gemTpl, item.Count)
 	}
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		return item.TemplateID, formatItemFallback(item)
+		return item.TemplateID, formatItemFallbackForViewer(item, viewerSect)
 	}
 	protoID := config.ClientPrototypeID(item.TemplateID, item.Quality)
-	if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil {
-		return protoID, tpl.FormatDetailDescriptionWithSockets(
+	tpl, ok := config.GetEquipmentTemplate(item.TemplateID)
+	if (!ok || tpl == nil) && item.Name != "" && item.Slot != EquipSlotNone {
+		if matched, found := config.FindEquipmentTemplateByMeta(item.Name, int8(item.Slot), item.RequiredLevel); found && matched != nil {
+			tpl = matched
+			ok = true
+			protoID = config.ClientPrototypeID(tpl.TemplateID, item.Quality)
+		}
+	}
+	if ok && tpl != nil {
+		return protoID, tpl.FormatDetailDescriptionForViewer(
 			item.Quality,
 			item.EnhanceLevel,
 			item.Durability,
@@ -2482,24 +2636,26 @@ func formatItemDetailSnapshot(item *Item) (int32, string) {
 			item.Qualifications,
 			item.SocketCount,
 			item.BuildSocketEntries(),
+			viewerSect,
 		)
 	}
-	return protoID, formatItemFallback(item)
+	return protoID, formatItemFallbackForViewer(item, viewerSect)
 }
 
-// FormatItemDetailByInstanceID 在角色已穿装备与随身背包中仅按精确流水号查找并格式化物品详情
-func (p *Player) FormatItemDetailByInstanceID(id int64) (int32, string, bool) {
+// FormatItemDetailSnapshotByInstanceID 在角色已穿装备与随身背包中按精确流水号查找并按查看者门派格式化物品详情与门派限制
+func (p *Player) FormatItemDetailSnapshotByInstanceID(id int64, viewerSect int8) (int32, string, int8, bool) {
 	if p == nil || id <= 0 {
-		return 0, "", false
+		return 0, "", 0, false
 	}
 
 	if p.Equipment != nil {
 		p.Equipment.mu.RLock()
 		for _, it := range p.Equipment.Slots {
 			if it != nil && (it.InstanceID == id || int32(it.InstanceID) == int32(id)) {
-				protoID, desc := formatItemDetailSnapshot(it)
+				protoID, desc := formatItemDetailSnapshot(it, viewerSect)
+				reqSect := resolveItemRequiredSect(it)
 				p.Equipment.mu.RUnlock()
-				return protoID, desc, true
+				return protoID, desc, reqSect, true
 			}
 		}
 		p.Equipment.mu.RUnlock()
@@ -2509,19 +2665,36 @@ func (p *Player) FormatItemDetailByInstanceID(id int64) (int32, string, bool) {
 		p.Bag.mu.RLock()
 		for _, it := range p.Bag.Slots {
 			if it != nil && (it.InstanceID == id || int32(it.InstanceID) == int32(id)) {
-				protoID, desc := formatItemDetailSnapshot(it)
+				protoID, desc := formatItemDetailSnapshot(it, viewerSect)
+				reqSect := resolveItemRequiredSect(it)
 				p.Bag.mu.RUnlock()
-				return protoID, desc, true
+				return protoID, desc, reqSect, true
 			}
 		}
 		p.Bag.mu.RUnlock()
 	}
 
-	return 0, "", false
+	return 0, "", 0, false
+}
+
+// FormatItemDetailByInstanceID 在角色已穿装备与随身背包中仅按精确流水号查找并格式化物品详情
+func (p *Player) FormatItemDetailByInstanceID(id int64) (int32, string, bool) {
+	return p.FormatItemDetailByInstanceIDForViewer(id, p.effectiveSectCode())
+}
+
+// FormatItemDetailByInstanceIDForViewer 在角色已穿装备与随身背包中按精确流水号查找并按查看者门派格式化物品详情
+func (p *Player) FormatItemDetailByInstanceIDForViewer(id int64, viewerSect int8) (int32, string, bool) {
+	protoID, desc, _, ok := p.FormatItemDetailSnapshotByInstanceID(id, viewerSect)
+	return protoID, desc, ok
 }
 
 // FormatItemDetailByTemplateID 在角色已穿装备与随身背包中按模板编号查找并格式化物品详情
 func (p *Player) FormatItemDetailByTemplateID(templateID int32) (int32, string, bool) {
+	return p.FormatItemDetailByTemplateIDForViewer(templateID, p.effectiveSectCode())
+}
+
+// FormatItemDetailByTemplateIDForViewer 在角色已穿装备与随身背包中按模板编号查找并按查看者门派格式化物品详情
+func (p *Player) FormatItemDetailByTemplateIDForViewer(templateID int32, viewerSect int8) (int32, string, bool) {
 	if p == nil || templateID <= 0 {
 		return 0, "", false
 	}
@@ -2530,7 +2703,7 @@ func (p *Player) FormatItemDetailByTemplateID(templateID int32) (int32, string, 
 		p.Equipment.mu.RLock()
 		for _, it := range p.Equipment.Slots {
 			if it != nil && it.TemplateID == templateID {
-				protoID, desc := formatItemDetailSnapshot(it)
+				protoID, desc := formatItemDetailSnapshot(it, viewerSect)
 				p.Equipment.mu.RUnlock()
 				return protoID, desc, true
 			}
@@ -2542,7 +2715,7 @@ func (p *Player) FormatItemDetailByTemplateID(templateID int32) (int32, string, 
 		p.Bag.mu.RLock()
 		for _, it := range p.Bag.Slots {
 			if it != nil && it.TemplateID == templateID {
-				protoID, desc := formatItemDetailSnapshot(it)
+				protoID, desc := formatItemDetailSnapshot(it, viewerSect)
 				p.Bag.mu.RUnlock()
 				return protoID, desc, true
 			}
