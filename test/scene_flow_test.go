@@ -147,7 +147,8 @@ func TestSceneResourceAndCameraFlow(t *testing.T) {
 	// 消费 105 回报后下发的一系列开帘包 (1126, 2030..., 1044)
 	gotPortalsAfter105 := false
 	gotNoticeAfter105 := false
-	for i := 0; i < 50; i++ {
+	maxOpenPackets := len(tw_map.NewChanganCityMap().NPCs) + 32
+	for i := 0; i < maxOpenPackets; i++ {
 		pkt, err := protocol.ReadFrame(clientConn)
 		if err != nil {
 			break

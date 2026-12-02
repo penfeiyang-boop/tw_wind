@@ -676,14 +676,14 @@ func TestNPCPlazaPlacementAndDistance(t *testing.T) {
 
 	player := app.NewPlayer(c1, 3001, 0, 301, "广场游侠", 1, 1, 1001)
 	player.MapID = tw_map.ChanganMapID
-	player.X = 32
+	player.X = 34
 	player.Y = 20
 
 	session := newMockSessionBridge(player)
 
-	// 验证福利使者 (70029) 位于 (32, 20) 且交互类型为 2（纯对话弹窗，不弹出商店）
+	// 验证福利使者 (70029) 位于 (34, 20) 且交互类型为 2（纯对话弹窗，不弹出商店）
 	rewardNPC, ok := npc.GetNPC(70029)
-	if !ok || rewardNPC.X != 32 || rewardNPC.Y != 20 || rewardNPC.InteractionType != 2 {
+	if !ok || rewardNPC.X != 34 || rewardNPC.Y != 20 || rewardNPC.InteractionType != 2 {
 		t.Fatalf("福利使者位置或交互类型异常: %+v", rewardNPC)
 	}
 	if err := npc.DispatchClick(session, 70029, 1); err != nil {

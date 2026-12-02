@@ -127,9 +127,11 @@ func TestChanganMapObstaclesAndBridges(t *testing.T) {
 		t.Errorf("运河水面 (17, 2) 应当是阻挡不可通行的")
 	}
 
-	// 拱桥桥面中央 (21, 20) 应当是畅通可通行的
-	if scene.IsObstacle(21, 20) {
-		t.Errorf("拱桥桥面 (21, 20) 应当是可通行的")
+	// 三座拱桥桥面中央应当是畅通可通行的
+	for _, cell := range [][2]int16{{24, 20}, {34, 20}, {44, 22}} {
+		if scene.IsObstacle(cell[0], cell[1]) {
+			t.Errorf("拱桥桥面 (%d, %d) 应当是可通行的", cell[0], cell[1])
+		}
 	}
 
 	// 可游玩区域外的边界 (72, 80) 应当被严格阻挡
@@ -201,6 +203,264 @@ func TestChanganMapClientAnchorAndViewportBounds(t *testing.T) {
 	if foundHouse != 3 {
 		t.Errorf("期望东北府邸由三处建筑锚点组成，实际检测到 %d 个", foundHouse)
 	}
+
+	// 验证三座五格宽拱桥所有可通行格均已独立承载桥面切片、正确编码高程且切片偏移位于 aa.java 脏条带安全范围内
+	for _, xRange := range [][2]int16{{22, 26}, {32, 36}, {42, 46}} {
+		for y := int16(16); y <= 28; y++ {
+			for x := xRange[0]; x <= xRange[1]; x++ {
+				if scene.IsObstacle(x, y) {
+					t.Errorf("拱桥可通行格 (%d, %d) 不应设为阻挡", x, y)
+				}
+				pidx := scene.TerrainMatrix[y][x]
+				if pidx < 0 || int(pidx) >= len(scene.Palette) {
+					t.Fatalf("拱桥坐标 (%d, %d) 缺少有效调色板索引", x, y)
+				}
+				item := scene.Palette[pidx]
+				if (item.LayerType & 2) == 0 {
+					t.Errorf("拱桥格 (%d, %d) LayerType=%d 未置位地表渲染标记位", x, y, item.LayerType)
+				}
+				elev := (item.LayerType >> 2) & 0x3F
+				if elev <= 0 {
+					t.Errorf("拱桥格 (%d, %d) 未编码桥面高程 (LayerType=%d)", x, y, item.LayerType)
+				}
+				if len(item.Pieces) < 2 {
+					t.Errorf("拱桥格 (%d, %d) 未独立承载桥面切片，卷轴重绘时会被局部剔除", x, y)
+				}
+				for _, p := range item.Pieces {
+					if p.OffsetX < -25 || p.OffsetX > 25 {
+						t.Errorf("拱桥格 (%d, %d) 切片横向偏移 %d 超出卷轴安全范围", x, y, p.OffsetX)
+					}
+					if int(p.OffsetY) < -(20 + int(elev)) {
+						t.Errorf("拱桥格 (%d, %d) 切片纵向偏移 %d 超出高程脏条带上限 -%d", x, y, p.OffsetY, 20+int(elev))
+					}
+				}
+			}
+		}
+		// 临桥护栏所在水面格必须保持阻挡，且地表层护栏切片纵向偏移不得超出高程裁剪上限
+		for _, fx := range [2]int16{xRange[0] - 1, xRange[1] + 1} {
+			for y := int16(18); y <= 26; y++ {
+				if !scene.IsObstacle(fx, y) {
+					t.Errorf("临桥护栏水面格 (%d, %d) 应当保持阻挡", fx, y)
+				}
+				pidx := scene.TerrainMatrix[y][fx]
+				if pidx < 0 || int(pidx) >= len(scene.Palette) {
+					t.Fatalf("临桥护栏格 (%d, %d) 缺少有效调色板索引", fx, y)
+				}
+				item := scene.Palette[pidx]
+				if (item.LayerType & 2) != 0 {
+					elev := (item.LayerType >> 2) & 0x3F
+					for _, p := range item.Pieces {
+						if int(p.OffsetY) < -(20 + int(elev)) {
+							t.Errorf("临桥护栏格 (%d, %d) 切片纵向偏移 %d 超出高程脏条带上限 -%d", fx, y, p.OffsetY, 20+int(elev))
+						}
+					}
+				}
+			}
+		}
+	}
+	// 运河岸沿必须处于地表层（而非纵深层 1），防止岸沿黄砖遮挡相邻拱桥护栏
+	for _, bank := range [][2]int16{{21, 17}, {31, 17}, {41, 17}, {27, 17}, {37, 17}, {47, 17}} {
+		pidx := scene.TerrainMatrix[bank[1]][bank[0]]
+		if pidx < 0 || int(pidx) >= len(scene.Palette) {
+			t.Fatalf("运河岸沿 (%d, %d) 缺少有效调色板索引", bank[0], bank[1])
+		}
+		if scene.Palette[pidx].LayerType == 1 {
+			t.Errorf("运河岸沿 (%d, %d) 不应使用纵深层 1，否则会覆盖邻接拱桥护栏", bank[0], bank[1])
+		}
+	}
 }
 
+// TestChanganMapWestAndSouthwestLayout 验证城西与西南区域的道路、城门、建筑阻挡、卷轴安全及视口裁剪边界
+func TestChanganMapWestAndSouthwestLayout(t *testing.T) {
+	scene := tw_map.NewChanganCityMap()
 
+	// 客户端 aa.java 使用有符号 byte 读取地表网格索引，调色板总量须严格小于 128
+	if len(scene.Palette) >= 128 {
+		t.Errorf("调色板条目数量 %d 超出客户端有符号字节索引上限（需小于 128）", len(scene.Palette))
+	}
+
+	// 验证西市与西南人字石路、西门广场通道、南门通道、西北沙地与西南草坪过道保持畅通
+	walkableCells := [][2]int16{
+		{3, 10}, {3, 30}, {3, 42}, {1, 43}, {1, 47}, {3, 48}, {10, 48}, {12, 46}, {21, 48},
+		{3, 55}, {3, 70}, {15, 70}, {25, 70}, {26, 76}, {32, 76}, {40, 76},
+		{12, 33}, {13, 34}, {7, 51}, {7, 53}, {10, 56}, {18, 60}, {20, 65},
+	}
+	for _, cell := range walkableCells {
+		if scene.IsObstacle(cell[0], cell[1]) {
+			t.Errorf("城西或西南通行格 (%d, %d) 不应设为阻挡", cell[0], cell[1])
+		}
+	}
+
+	// 验证西门与南门门楼紧邻的城内通道完整可通行
+	for y := int16(41); y <= 52; y++ {
+		if scene.IsObstacle(1, y) {
+			t.Errorf("西门内侧通道 (1, %d) 应当保持可通行", y)
+		}
+	}
+	for x := int16(26); x <= 40; x++ {
+		if scene.IsObstacle(x, 76) {
+			t.Errorf("南门内侧通道 (%d, 76) 应当保持可通行", x)
+		}
+	}
+
+	// 验证西门、南门、西北阁楼、西南红瓦民居、树林、灯杆、西盘龙及集市陈设严格阻挡
+	blockedCells := [][2]int16{
+		{0, 21}, {0, 25}, {0, 27}, {0, 33}, {0, 44}, {0, 48}, {0, 51}, {0, 58},
+		{27, 77}, {34, 77}, {38, 77},
+		{5, 44}, {5, 49}, {11, 61}, {12, 61}, {11, 62}, {12, 62}, {25, 60},
+		{10, 31}, {12, 30}, {13, 29}, {14, 30}, {16, 63}, {16, 75},
+	}
+	for _, cell := range blockedCells {
+		if !scene.IsObstacle(cell[0], cell[1]) {
+			t.Errorf("城西或西南建筑、门楼与景物占地 (%d, %d) 应当设为阻挡", cell[0], cell[1])
+		}
+	}
+
+	// 验证西界地表裙边（x=0 的地表层格）已配置高程与横向宽度以防卷轴裁剪，且非桥梁西区可通行格高程均为零
+	for y := int16(0); y <= 77; y++ {
+		pidx := scene.TerrainMatrix[y][0]
+		if pidx < 0 || int(pidx) >= len(scene.Palette) {
+			t.Fatalf("城西边界 (0, %d) 缺少有效调色板索引", y)
+		}
+		item := scene.Palette[pidx]
+		if (item.LayerType & 2) != 0 {
+			elev := (item.LayerType >> 2) & 0x3F
+			if elev < 16 || item.GridWidth < 4 {
+				t.Errorf("城西裙边 (0, %d) 高程或宽度不足，卷轴重绘可能被裁剪: LayerType=%d, GridWidth=%d", y, item.LayerType, item.GridWidth)
+			}
+			for _, p := range item.Pieces {
+				if int(p.OffsetY) < -(20 + int(elev)) {
+					t.Errorf("城西裙边 (0, %d) 切片纵向偏移 %d 超出高程脏条带上限 -%d", y, p.OffsetY, 20+int(elev))
+				}
+			}
+		}
+	}
+	for y := int16(0); y < scene.GridHeight; y++ {
+		for x := int16(0); x <= 25; x++ {
+			if scene.IsObstacle(x, y) || (x >= 22 && x <= 26 && y >= 16 && y <= 28) {
+				continue
+			}
+			pidx := scene.TerrainMatrix[y][x]
+			if pidx < 0 || int(pidx) >= len(scene.Palette) {
+				continue
+			}
+			item := scene.Palette[pidx]
+			if (item.LayerType&2) != 0 && ((item.LayerType>>2)&0x3F) != 0 {
+				t.Errorf("西区非桥梁可通行格 (%d, %d) 不应编码非零高程: LayerType=%d", x, y, item.LayerType)
+			}
+		}
+	}
+
+	// 验证西南紫色与橙色逐格花坛保持地表层可通行且切片偏移处于卷轴安全范围内
+	for _, bed := range [][4]int16{{12, 57, 14, 58}, {22, 62, 23, 63}} {
+		for y := bed[1]; y <= bed[3]; y++ {
+			for x := bed[0]; x <= bed[2]; x++ {
+				if scene.IsObstacle(x, y) {
+					t.Errorf("西南花坛格 (%d, %d) 应当保持可通行", x, y)
+				}
+				pidx := scene.TerrainMatrix[y][x]
+				if pidx < 0 || int(pidx) >= len(scene.Palette) {
+					t.Fatalf("西南花坛格 (%d, %d) 缺少有效调色板索引", x, y)
+				}
+				item := scene.Palette[pidx]
+				if (item.LayerType & 2) == 0 {
+					t.Errorf("西南花坛格 (%d, %d) 应处于地表装饰层而非纵深层: LayerType=%d", x, y, item.LayerType)
+				}
+				for _, p := range item.Pieces {
+					if p.OffsetX < -20 || p.OffsetX > 20 || p.OffsetY < -20 {
+						t.Errorf("西南花坛格 (%d, %d) 切片偏移 (%d, %d) 超出脏条带安全边界", x, y, p.OffsetX, p.OffsetY)
+					}
+				}
+			}
+		}
+	}
+
+	// 验证 240x320 视口下西门、南门及城西建筑锚点均满足 aa.java 纵深层可见边界，避免临界裁剪消失
+	viewportChecks := []struct {
+		label   string
+		cx, cy  int
+		anchors [][2]int16
+	}{
+		{"西门与西南红瓦民居", 3, 48, [][2]int16{{0, 44}, {0, 48}, {0, 51}, {0, 58}}},
+		{"西北青瓦阁楼与秋枫向日葵", 6, 26, [][2]int16{{0, 21}, {0, 27}, {0, 33}}},
+		{"南门三段金檐门楼", 32, 72, [][2]int16{{27, 77}, {34, 77}, {38, 77}}},
+	}
+	for _, vc := range viewportChecks {
+		for _, a := range vc.anchors {
+			pidx := scene.TerrainMatrix[a[1]][a[0]]
+			if pidx < 0 || int(pidx) >= len(scene.Palette) || scene.Palette[pidx].LayerType != 1 {
+				t.Errorf("%s 锚点 (%d, %d) 未挂载纵深层建筑切片", vc.label, a[0], a[1])
+				continue
+			}
+			n4 := 10*(int(a[0])-int(a[1])) - 10*(vc.cx-vc.cy) + 120
+			n5 := 5*(int(a[0])+int(a[1])) - 5*(vc.cx+vc.cy) + 160
+			if n4 <= -40 || n4 >= 260 || n5 <= -20 || n5 >= 330 {
+				t.Errorf("%s 锚点 (%d, %d) 在视口 (%d, %d) 处屏幕坐标 (%d, %d) 超出 aa.java 纵深层裁剪安全范围", vc.label, a[0], a[1], vc.cx, vc.cy, n4, n5)
+			}
+		}
+	}
+}
+
+// TestChanganMapWestAndSouthwestNPCs 验证城西与西南新增 NPC 的坐标、模型、通行状态及全图无重名重位冲突
+func TestChanganMapWestAndSouthwestNPCs(t *testing.T) {
+	scene := tw_map.NewChanganCityMap()
+
+	westNPCs := []struct {
+		id      int32
+		name    string
+		modelID int32
+		x, y    int16
+	}{
+		{70044, "西市织娘", 430320, 2, 27},
+		{70045, "寻芳道长", 430207, 2, 30},
+		{70046, "秋枫仙子", 430305, 1, 34},
+		{70047, "西街武夫", 430219, 2, 38},
+		{70048, "西门守将", 430107, 1, 43},
+		{70049, "菜市屠夫", 430206, 14, 34},
+		{70050, "赤霄天将", 430113, 18, 55},
+		{70051, "金铃侍女", 430314, 30, 50},
+		{70052, "算命仙师", 430207, 34, 56},
+		{70053, "南门道长", 430207, 41, 68},
+		{70054, "西巷游侠", 430231, 4, 54},
+		{70055, "西坊掌柜", 430104, 2, 59},
+		{70056, "西市司事", 430200, 7, 62},
+		{70057, "百戏艺人", 430218, 7, 66},
+		{70058, "城南儒生", 430217, 12, 66},
+		{70059, "园丁货商", 430227, 16, 64},
+		{70060, "青衣剑仙", 430323, 20, 60},
+		{70061, "镇龙校尉", 430121, 26, 61},
+		{70062, "南市青衣", 430205, 26, 66},
+	}
+
+	for _, want := range westNPCs {
+		got, exists := scene.GetNPC(want.id)
+		if !exists {
+			t.Errorf("缺少长安西区或西南区 NPC %d (%s)", want.id, want.name)
+			continue
+		}
+		if got.Name != want.name || got.ModelID != want.modelID || got.X != want.x || got.Y != want.y {
+			t.Errorf("NPC %d 属性不符合预期: got=%+v want=%+v", want.id, got, want)
+		}
+		if scene.IsObstacle(got.X, got.Y) {
+			t.Errorf("NPC %d (%s) 站位 (%d, %d) 落入阻挡格", got.ID, got.Name, got.X, got.Y)
+		}
+		pidx := scene.TerrainMatrix[got.Y][got.X]
+		if pidx >= 0 && int(pidx) < len(scene.Palette) && scene.Palette[pidx].LayerType == 1 {
+			t.Errorf("NPC %d (%s) 不应站在纵深层建筑锚点 (%d, %d) 上", got.ID, got.Name, got.X, got.Y)
+		}
+	}
+
+	seenID := make(map[int32]bool, len(scene.NPCs))
+	seenPos := make(map[[2]int16]int32, len(scene.NPCs))
+	for _, n := range scene.NPCs {
+		if seenID[n.ID] {
+			t.Errorf("长安城出现重复 NPC 编号: %d (%s)", n.ID, n.Name)
+		}
+		seenID[n.ID] = true
+		pos := [2]int16{n.X, n.Y}
+		if prev, dup := seenPos[pos]; dup {
+			t.Errorf("NPC %d (%s) 与 NPC %d 站位重叠于 (%d, %d)", n.ID, n.Name, prev, n.X, n.Y)
+		}
+		seenPos[pos] = n.ID
+	}
+}

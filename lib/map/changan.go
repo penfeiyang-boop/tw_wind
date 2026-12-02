@@ -13,48 +13,67 @@ const (
 	changanPlayableX1 int16 = 71 // 可游玩行动边界最大坐标 X
 	changanPlayableY1 int16 = 77 // 可游玩行动边界最大坐标 Y
 
-	changanPlaza       int16 = 471 // 主城中央石板广场地表纹理
-	changanGrass       int16 = 474 // 绿化草坪地表纹理
-	changanPlotBorder  int16 = 348 // 草坪外沿黄色镶边与运河沿岸压顶砖
-	changanHerringbone int16 = 314 // 人字形铺石路面
-	changanCurb        int16 = 238 // 人字石路外围镶边马路牙石
-	changanStoneStrip  int16 = 238 // 广场条形石道
-	changanWater       int16 = 20  // 运河流动水面
-	changanWaterRipple int16 = 21  // 运河微波水面
-	changanBankFace    int16 = 349 // 运河跌水侧立面金带装饰
+	changanPlaza        int16 = 471 // 主城中央石板广场地表纹理
+	changanGrass        int16 = 474 // 绿化草坪地表纹理
+	changanPlotBorder   int16 = 348 // 草坪外沿黄色镶边与运河沿岸压顶砖
+	changanHerringbone  int16 = 314 // 人字形铺石路面
+	changanCurb         int16 = 238 // 人字石路外围镶边马路牙石
+	changanStoneStrip   int16 = 238 // 广场条形石道
+	changanSandClearing int16 = 16  // 西北草坪菜摊前浅色沙土地面
+	changanWater        int16 = 20  // 运河流动水面
+	changanWaterRipple  int16 = 21  // 运河微波水面
+	changanBankFace     int16 = 349 // 运河跌水侧立面金带装饰
 
 	changanBridgeDeck       int16 = 237 // 拱桥青石桥面
 	changanBridgeRiser      int16 = 233 // 桥阶梯竖立面
-	changanBridgeSideFace   int16 = 235 // 桥身东侧外立面
+	changanBridgeSideFace   int16 = 235 // 石台东侧立面
+	changanBridgeSideWall   int16 = 79  // 桥身东侧青石外立面
 	changanBridgeArch       int16 = 88  // 水上拱洞洞门
+	changanBridgeStairRail  int16 = 78  // 桥阶斜坡石护栏与望柱
 	changanBridgeBalustrade int16 = 80  // 汉白玉桥侧石护栏
+	changanBridgePost       int16 = 81  // 桥端汉白玉望柱
 
-	changanStatue       int16 = 301 // 汉白玉武将雕像
-	changanPot          int16 = 93  // 雕花花盆
-	changanPotFlowers   int16 = 39  // 盆中粉红名花
-	changanFlowerOrange int16 = 37  // 橙色小花
-	changanFlowerRed    int16 = 38  // 红花绿叶
-	changanFlowerWhite  int16 = 40  // 白色灵花
-	changanGrassSpecks  int16 = 264 // 草地点缀嫩草斑点
-	changanJadeDragon   int16 = 440 // 碧玉盘龙镇物雕像
-	changanStoneLion    int16 = 559 // 守门石狮
-	changanLanternPole  int16 = 212 // 朱红灯笼立杆
-	changanLantern      int16 = 270 // 红色悬挂圆灯笼
-	changanSignPole     int16 = 211 // 店铺招牌立杆
-	changanHangingSign  int16 = 239 // 垂挂式幌子题匾
-	changanGravel       int16 = 216 // 深色碎石小广场
-	changanArenaFace    int16 = 351 // 擂台金蓝拱拱立面
-	changanArenaTop     int16 = 352 // 擂台青碧琉璃台面
-	changanArenaCorner  int16 = 354 // 擂台转角琉璃台面
-	changanArenaEdge    int16 = 357 // 擂台边沿琉璃台面
-	changanArenaSide    int16 = 355 // 擂台侧翼琉璃台面
-	changanGoldUmbrella int16 = 436 // 金黄集市遮阳伞
-	changanStallCrate   int16 = 424 // 蔬果木箱货摊
-	changanBokChoy      int16 = 102 // 青菜白菜堆
-	changanPeppers      int16 = 105 // 悬挂红辣椒串
-	changanShrub        int16 = 423 // 观赏景观灌木
-	changanBasket       int16 = 413 // 竹制草编篓
-	changanPebbles      int16 = 46  // 散落鹅卵石
+	changanStatue        int16 = 301 // 汉白玉武将雕像
+	changanPot           int16 = 93  // 雕花花盆
+	changanPotFlowers    int16 = 39  // 盆中粉红名花
+	changanFlowerOrange  int16 = 37  // 橙色小花
+	changanFlowerRed     int16 = 38  // 红花绿叶
+	changanFlowerWhite   int16 = 40  // 白色灵花
+	changanFlowerPurple  int16 = 266 // 紫红丛花
+	changanFlowerViolet  int16 = 267 // 淡紫碎花
+	changanSunflower     int16 = 421 // 向日葵
+	changanGrassSpecks   int16 = 264 // 草地点缀嫩草斑点
+	changanMapleTrunk    int16 = 260 // 秋枫主干
+	changanMapleLeafA    int16 = 463 // 橙红枫叶冠簇左
+	changanMapleLeafB    int16 = 464 // 橙红枫叶冠簇右
+	changanMapleLeafTop  int16 = 465 // 金橙枫顶叶簇
+	changanMapleLeafMid  int16 = 467 // 浓橙枫叶中簇
+	changanMapleLeafLow  int16 = 468 // 枫叶垂枝细簇
+	changanMapleLeafSide int16 = 469 // 枫叶侧枝点缀
+	changanGreenTrunk    int16 = 444 // 翠绿大树主干
+	changanGreenLeafA    int16 = 445 // 浅翠树冠叶簇左
+	changanGreenLeafB    int16 = 446 // 浅翠树冠叶簇右
+	changanGreenLeafC    int16 = 447 // 深翠树冠叶簇左
+	changanGreenLeafD    int16 = 448 // 深翠树冠叶簇右
+	changanJadeDragon    int16 = 440 // 碧玉盘龙镇物雕像
+	changanStoneLion     int16 = 559 // 守门石狮
+	changanLanternPole   int16 = 212 // 朱红灯笼立杆
+	changanLantern       int16 = 270 // 红色悬挂圆灯笼
+	changanSignPole      int16 = 211 // 店铺招牌立杆
+	changanHangingSign   int16 = 239 // 垂挂式幌子题匾
+	changanGravel        int16 = 216 // 深色碎石小广场
+	changanArenaFace     int16 = 351 // 擂台金蓝拱拱立面
+	changanArenaTop      int16 = 352 // 擂台青碧琉璃台面
+	changanArenaCorner   int16 = 354 // 擂台转角琉璃台面
+	changanArenaEdge     int16 = 357 // 擂台边沿琉璃台面
+	changanArenaSide     int16 = 355 // 擂台侧翼琉璃台面
+	changanGoldUmbrella  int16 = 436 // 金黄集市遮阳伞
+	changanStallCrate    int16 = 424 // 蔬果木箱货摊
+	changanBokChoy       int16 = 102 // 青菜白菜堆
+	changanPeppers       int16 = 105 // 悬挂红辣椒串
+	changanShrub         int16 = 423 // 观赏景观灌木
+	changanBasket        int16 = 413 // 竹制草编篓
+	changanPebbles       int16 = 46  // 散落鹅卵石
 
 	changanHallRoof      int16 = 288 // 厅堂红色琉璃瓦坡面
 	changanHallRidge     int16 = 245 // 厅堂白色山墙折角屋脊
@@ -73,7 +92,19 @@ const (
 	changanPalaceEaveMid int16 = 442 // 皇城门楼金色屋脊中段
 	changanPalacePillar  int16 = 439 // 皇城门楼朱红立柱
 	changanGreenTub      int16 = 71  // 集市竹编青菜簸箕
+	changanVeggieTray    int16 = 72  // 竹编圆形菜筐
+	changanSmallJar      int16 = 94  // 路边小陶坛
 	changanWoodTable     int16 = 99  // 东市路边木案台
+	changanClothBanner   int16 = 109 // 檐下竖幅白布幌子
+	changanRackPost      int16 = 118 // 菜架木立柱
+	changanDarkLattice   int16 = 219 // 深木格栅方窗
+	changanSmallLantern  int16 = 240 // 檐下悬挂小灯笼
+	changanVerandaEave   int16 = 242 // 廊檐灰瓦平段
+	changanVerandaCorner int16 = 243 // 廊檐灰瓦转角
+	changanDarkRoof      int16 = 247 // 青灰深色瓦顶坡面
+	changanCreamFill     int16 = 419 // 山墙米白素面填补墙板
+	changanCreamWall     int16 = 453 // 米白灰泥立墙
+	changanCreamGable    int16 = 455 // 山墙上部灰泥墙段
 	changanWoodBowl      int16 = 391 // 案台陶盆
 	changanClothRack     int16 = 390 // 东市蓝布晾架
 	changanQuenchTub     int16 = 569 // 铁匠淬火木桶
@@ -83,16 +114,24 @@ const (
 	changanBridgeNorthY int16 = 16 // 拱桥北端起始 Y 坐标
 )
 
-// changanBridgeProfile 拱桥各行桥面像素高度，中间高两端起阶
-var changanBridgeProfile = []int16{3, 6, 9, 12, 12, 12, 12, 12, 12, 12, 9, 6, 3}
+// changanBridgeProfile 拱桥各行桥面像素高度，两岸起两级石阶、河面九格平直跨拱
+var changanBridgeProfile = []int16{4, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 4}
 
 // changanGrassPlots 草坪绿地分布矩形集合
 var changanGrassPlots = [][4]int16{
+	{0, 0, 0, 43},
+	{0, 50, 0, 77},
+	{1, 73, 25, 77},
 	{10, 0, 13, 3},
 	{6, 4, 14, 28},
+	{6, 29, 10, 43},
 	{15, 7, 21, 9},
 	{11, 29, 19, 37},
 	{21, 34, 24, 35},
+	{6, 50, 10, 51},
+	{6, 52, 8, 54},
+	{6, 55, 16, 59},
+	{6, 60, 25, 67},
 	{42, 32, 54, 37},
 	{45, 0, 47, 5},
 	{53, 0, 60, 9},
@@ -105,12 +144,13 @@ var changanGrassPlots = [][4]int16{
 	{57, 51, 63, 67},
 	{42, 60, 56, 67},
 	{49, 57, 56, 59},
-	{45, 73, 71, 77},
+	{42, 73, 71, 77},
 }
 
 // changanStonePavings 人字形灰砖大道路段矩形集合
 var changanStonePavings = [][][4]int16{
-	{{0, 0, 5, 28}, {3, 15, 11, 21}},
+	{{1, 0, 5, 43}, {3, 15, 11, 21}},
+	{{1, 50, 5, 72}, {1, 68, 25, 72}},
 	{{64, 8, 68, 44}},
 	{{64, 51, 68, 72}, {52, 63, 56, 67}, {42, 68, 68, 72}},
 }
@@ -125,11 +165,11 @@ var changanCanals = [][4]int16{
 	{30, 12, 33, 14},
 	{45, 7, 51, 9},
 	{49, 1, 51, 9},
-	{47, 14, 53, 16},
+	{48, 14, 53, 16},
 }
 
-// changanBridges 跨越主运河的三座大型拱桥跨度范围
-var changanBridges = [][2]int16{{19, 24}, {30, 35}, {42, 46}}
+// changanBridges 跨越主运河的三座五格宽拱桥跨度范围，沿主运河均匀居中分布并分别以三位桥上 NPC 坐标为中轴
+var changanBridges = [][2]int16{{22, 26}, {32, 36}, {42, 46}}
 
 var changanGravelSquare = [4]int16{53, 64, 55, 66}
 var changanArena = [4]int16{31, 11, 3, 3}
@@ -146,6 +186,27 @@ var changanPalaceWings = []changanPalaceWing{
 	{x: 27, y: 0, span: 5, liftY: 0, withPillars: false},
 	{x: 39, y: 1, span: 8, liftY: 16, withPillars: false},
 	{x: 44, y: 2, span: 5, liftY: 0, withPillars: true},
+}
+
+// changanSouthGateWings 长安城南门三段金檐红瓦门楼配置，沿南界 y=77 紧凑衔接并北移入城
+var changanSouthGateWings = []changanPalaceWing{
+	{x: 27, y: 77, span: 5, liftY: 0, withPillars: false},
+	{x: 34, y: 77, span: 7, liftY: 10, withPillars: false},
+	{x: 38, y: 77, span: 4, liftY: 0, withPillars: true},
+}
+
+// changanWestGateWing 描述西门沿纵轴排布的一段金檐红瓦门楼
+type changanWestGateWing struct {
+	x, y, span, liftY int16
+	withPillars       bool
+	shiftX, shiftY    int16
+}
+
+// changanWestGateWings 长安城西门北翼、中楼与南翼三段紧凑门楼配置，居中跨于西门出口广场 y=45..48
+var changanWestGateWings = []changanWestGateWing{
+	{x: 0, y: 44, span: 3, liftY: 0, withPillars: false, shiftX: -18, shiftY: -10},
+	{x: 0, y: 48, span: 4, liftY: 10, withPillars: true, shiftX: -18, shiftY: -10},
+	{x: 0, y: 51, span: 3, liftY: 0, withPillars: true, shiftX: -16, shiftY: -8},
 }
 
 // changanEastHouseAnchors 东北角完整九开间红瓦府邸三段防裁剪锚点坐标（全部位于正坐标 y=2 且满足 (60,8) 视口不裁剪）
@@ -173,6 +234,12 @@ var changanFlowerBeds = []changanFlowerBed{
 	{patch: [4]int16{44, 33, 47, 36}, bed: [4]int16{45, 34, 46, 35}, perSide: 1, flowers: []int16{changanFlowerRed}},
 }
 
+// changanGridFlowerBeds 西南草坪区逐格铺设的花坛配置，黄边与草底直刷网格以确保卷轴重绘不裁剪
+var changanGridFlowerBeds = []changanFlowerBed{
+	{patch: [4]int16{11, 56, 15, 59}, bed: [4]int16{12, 57, 14, 58}, perSide: 2, flowers: []int16{changanFlowerPurple, changanFlowerViolet, changanPotFlowers}},
+	{patch: [4]int16{21, 61, 24, 64}, bed: [4]int16{22, 62, 23, 63}, perSide: 1, flowers: []int16{changanFlowerOrange}},
+}
+
 type changanFlowerSpot struct {
 	x, y, image int16
 }
@@ -190,13 +257,22 @@ var changanFlowerSpots = func() []changanFlowerSpot {
 		{70, 8, changanFlowerOrange}, {71, 8, changanFlowerWhite}, {69, 9, changanFlowerWhite}, {70, 9, changanFlowerWhite}, {71, 9, changanFlowerWhite},
 		{70, 20, changanFlowerOrange}, {70, 36, changanFlowerWhite}, {71, 36, changanFlowerWhite},
 		{68, 73, changanPebbles},
+		{6, 43, changanFlowerOrange}, {9, 41, changanFlowerOrange}, {10, 39, changanFlowerOrange},
+		{10, 50, changanFlowerOrange}, {14, 65, changanFlowerOrange},
+		{13, 75, changanFlowerRed}, {15, 75, changanFlowerOrange}, {19, 75, changanFlowerOrange},
+		{43, 74, changanFlowerOrange}, {44, 76, changanFlowerOrange},
 	}
 	for _, c := range [][2]int16{
 		{45, 66}, {48, 66}, {49, 64}, {49, 65}, {50, 63}, {50, 64}, {51, 64},
 		{53, 60}, {54, 60}, {55, 60}, {55, 61}, {56, 60}, {57, 56}, {57, 57}, {58, 55}, {58, 53},
 		{49, 74}, {49, 75}, {50, 73}, {50, 74}, {51, 73}, {51, 74}, {52, 74}, {52, 75}, {53, 74}, {55, 74}, {55, 76},
 		{57, 67}, {58, 66}, {57, 73}, {61, 75}, {61, 76}, {63, 74}, {64, 75}, {61, 58}, {62, 62}, {69, 58}, {69, 66}, {70, 61}, {70, 62}, {70, 65},
-		{12, 34}, {14, 23}, {14, 25}, {14, 26}, {16, 31}, {19, 29}, {19, 30}, {19, 31}, {19, 32}, {23, 35},
+		{14, 23}, {14, 25}, {14, 26}, {16, 31}, {19, 29}, {19, 30}, {19, 31}, {19, 32}, {23, 35},
+		{7, 37}, {8, 38}, {9, 37}, {9, 39}, {8, 41}, {9, 42},
+		{7, 51}, {8, 51}, {8, 52}, {9, 51}, {7, 52}, {8, 53},
+		{7, 55}, {8, 56}, {9, 57}, {10, 55},
+		{11, 64}, {13, 66}, {16, 66}, {18, 65}, {19, 66}, {21, 66}, {23, 66},
+		{17, 74}, {18, 75}, {20, 75}, {22, 74}, {43, 75}, {44, 74},
 		{42, 35}, {42, 37}, {43, 37},
 		{49, 36}, {50, 35}, {51, 36}, {53, 37},
 		{57, 13}, {58, 12}, {60, 17}, {61, 18}, {61, 24}, {62, 25},
@@ -218,8 +294,11 @@ func changanScenery() []changanSceneryItem {
 		{22, 2, 2, 2, stoneLionPieces(4, -3, false)},
 		{45, 3, 2, 2, stoneLionPieces(0, -2, true)},
 		{42, 60, 1, 1, jadeDragonPieces(-3, 0)},
+		{25, 60, 1, 1, jadeDragonPieces(0, 2)},
 		{63, 51, 1, 1, lanternPolePieces(-9, -1)},
 		{62, 44, 1, 1, lanternPolePieces(3, 2)},
+		{5, 44, 1, 1, lanternPolePieces(4, 2)},
+		{5, 49, 1, 1, lanternPolePieces(-2, 4)},
 		{70, 51, 1, 1, signPolePieces(6, 5)},
 		{55, 22, 1, 1, umbrellaStallPieces(5, -12)},
 		{56, 19, 1, 1, greenTubPieces(0, 2)},
@@ -230,6 +309,13 @@ func changanScenery() []changanSceneryItem {
 		{53, 34, 1, 1, shrubPieces(5, -5)},
 		{55, 33, 1, 1, basketPieces(2, -8)},
 		{71, 74, 1, 1, shrubPieces(-8, -14)},
+		{10, 31, 1, 1, greenTubPieces(0, 2)},
+		{12, 30, 1, 1, greenTubPieces(-6, -4)},
+		{13, 29, 1, 1, nwVeggieRackPieces()},
+		{14, 30, 1, 1, nwVeggieSideTrayPieces()},
+		{12, 62, 2, 2, bigGreenTreePieces()},
+		{16, 63, 1, 1, swParkPropsPieces()},
+		{16, 75, 1, 1, swOuterTubsPieces()},
 	}
 }
 
@@ -281,11 +367,19 @@ func NewChanganCityMap() *MapScene {
 	// 东侧预留出口通道（y=45..50）上下黄边贯通，断开人字石路直通东边界
 	scene.fillRect(64, 45, 68, 45, changanPlotBorder, false)
 	scene.fillRect(64, 50, 68, 50, changanPlotBorder, false)
+	// 西侧出口广场（y=45..48）上下黄边封口，南门广场两侧人字石路端头黄边收口
+	scene.fillRect(0, 44, 5, 44, changanPlotBorder, false)
+	scene.fillRect(0, 49, 5, 49, changanPlotBorder, false)
+	scene.fillRect(26, 68, 26, 72, changanPlotBorder, false)
+	scene.fillRect(41, 68, 41, 72, changanPlotBorder, false)
+	// 西北草坪菜摊前浅色沙土空地
+	scene.fillRect(12, 33, 13, 34, changanSandClearing, false)
 
 	scene.fillRect(25, 0, 25, 15, changanStoneStrip, false)
 	scene.fillRect(39, 0, 39, 15, changanStoneStrip, false)
 
 	placeNorthApron(scene, changanNorthApron[0], changanNorthApron[1], changanNorthApron[2], changanNorthApron[3])
+	placeWestApron(scene, 0, changanPlayableY1)
 
 	for _, canal := range changanCanals {
 		paintCanal(scene, canal[0], canal[1], canal[2], canal[3])
@@ -313,6 +407,18 @@ func NewChanganCityMap() *MapScene {
 	for _, wing := range changanPalaceWings {
 		scene.placeSceneryPreservingDecor(wing.x, wing.y, wing.span, 1, palaceGatePieces(wing.span, wing.liftY, wing.withPillars)...)
 	}
+	for _, wing := range changanWestGateWings {
+		scene.placeSceneryPreservingDecor(wing.x, wing.y, 1, wing.span, westPalaceGatePieces(wing)...)
+	}
+	for _, wing := range changanSouthGateWings {
+		scene.placeSceneryPreservingDecor(wing.x, wing.y, wing.span, 1, southPalaceGatePieces(wing.span, wing.liftY, wing.withPillars)...)
+	}
+	scene.placeSceneryPreservingDecor(0, 21, 1, 5, nwDarkHousePieces()...)
+	scene.placeSceneryPreservingDecor(0, 25, 1, 1, westHouseFlowersPieces()...)
+	scene.placeSceneryPreservingDecor(0, 27, 1, 1, twinSunflowerPieces()...)
+	scene.placeSceneryPreservingDecor(0, 33, 1, 2, mapleTreePieces()...)
+	scene.placeSceneryPreservingDecor(0, 58, 1, 4, swRedHousePieces()...)
+
 	houseA1, houseA2, houseA3 := redHallSections()
 	scene.placeSceneryPreservingDecorWithDepth(changanEastHouseAnchors[0][0], changanEastHouseAnchors[0][1], 3, 3, 3, houseA1...)
 	scene.placeSceneryPreservingDecorWithDepth(changanEastHouseAnchors[1][0], changanEastHouseAnchors[1][1], 3, 3, 3, houseA2...)
@@ -325,6 +431,9 @@ func NewChanganCityMap() *MapScene {
 
 	for _, bed := range changanFlowerBeds {
 		placeGroundDecor(scene, bed.patch[2], bed.patch[3], bed.patch[2]-bed.patch[0]+1, bed.patch[3]-bed.patch[1]+1, bed.pieces()...)
+	}
+	for _, bed := range changanGridFlowerBeds {
+		placeGridFlowerBed(scene, bed)
 	}
 
 	for _, spot := range changanFlowerSpots {
@@ -396,92 +505,230 @@ func paintCanal(m *MapScene, x0, y0, x1, y1 int16) {
 }
 
 func cellIsWater(m *MapScene, x, y int16) bool {
-	image := m.singleImageAt(x, y)
+	if !m.InBounds(x, y) {
+		return false
+	}
+	idx := m.TerrainMatrix[y][x]
+	if idx < 0 || int(idx) >= len(m.Palette) {
+		return false
+	}
+	item := m.Palette[idx]
+	image := item.ImageID
+	if len(item.Pieces) > 0 {
+		image = item.Pieces[0].ImageID
+	}
 	return image == changanWater || image == changanWaterRipple
 }
 
+func isChanganBridgeCell(x, y int16) bool {
+	if y < changanBridgeNorthY || y >= changanBridgeNorthY+int16(len(changanBridgeProfile)) {
+		return false
+	}
+	for _, b := range changanBridges {
+		if x >= b[0] && x <= b[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// finishCanalBanks 为所有运河沿岸铺设压顶黄砖，并将跌水金带侧立面挂载至对应水面格的地表层，避免岸沿图层穿透拱桥护栏
 func finishCanalBanks(m *MapScene) {
 	type bank struct {
-		x, y        int16
-		south, east bool
+		x, y int16
 	}
 	var banks []bank
 	m.forEachCell(0, 0, m.GridWidth-1, m.GridHeight-1, func(x, y int16) {
 		if m.TerrainMatrix[y][x] < 0 || cellIsWater(m, x, y) || !m.hasNeighbour(x, y, func(nx, ny int16) bool { return cellIsWater(m, nx, ny) }) {
 			return
 		}
-		banks = append(banks, bank{x: x, y: y, south: cellIsWater(m, x, y+1), east: cellIsWater(m, x+1, y)})
+		banks = append(banks, bank{x: x, y: y})
 	})
+
+	bankFaces := make(map[[2]int16][]SpritePiece)
+	addFace := func(wx, wy int16, piece SpritePiece) {
+		key := [2]int16{wx, wy}
+		bankFaces[key] = append(bankFaces[key], piece)
+	}
+
 	for _, b := range banks {
-		if !b.south && !b.east {
-			m.fillRect(b.x, b.y, b.x, b.y, changanPlotBorder, false)
+		m.fillRect(b.x, b.y, b.x, b.y, changanPlotBorder, false)
+		if isChanganBridgeCell(b.x, b.y) {
 			continue
 		}
-		m.SetCoordSplicedComponent(b.x, b.y, false, 1, 1, 1, canalBankPieces(b.south, b.east)...)
+		south := cellIsWater(m, b.x, b.y+1) && !isChanganBridgeCell(b.x, b.y+1)
+		east := cellIsWater(m, b.x+1, b.y) && !isChanganBridgeCell(b.x+1, b.y)
+		diagOK := cellIsWater(m, b.x+1, b.y+1) && !isChanganBridgeCell(b.x+1, b.y+1)
+		if south {
+			if diagOK {
+				addFace(b.x+1, b.y+1, SpritePiece{ImageID: changanBankFace, OffsetX: -10, OffsetY: -15})
+			} else {
+				addFace(b.x, b.y+1, SpritePiece{ImageID: changanBankFace, OffsetX: 0, OffsetY: -10})
+			}
+		}
+		if east {
+			if diagOK {
+				addFace(b.x+1, b.y+1, mirroredIsometricSprite(changanBankFace, 10, 0, 5, -1, -1))
+			} else {
+				addFace(b.x+1, b.y, mirroredIsometricSprite(changanBankFace, 10, 0, 5, -1, 0))
+			}
+		}
+	}
+
+	m.forEachCell(0, 0, m.GridWidth-1, m.GridHeight-1, func(x, y int16) {
+		faces := bankFaces[[2]int16{x, y}]
+		if len(faces) == 0 {
+			return
+		}
+		appendWaterOverlay(m, x, y, 2, 2, 2, faces...)
+	})
+}
+
+func appendWaterOverlay(m *MapScene, x, y int16, layerType, gridW, gridH int8, extra ...SpritePiece) {
+	if !m.InBounds(x, y) {
+		return
+	}
+	var base []SpritePiece
+	if idx := m.TerrainMatrix[y][x]; idx >= 0 && int(idx) < len(m.Palette) {
+		item := m.Palette[idx]
+		if item.GridWidth > gridW {
+			gridW = item.GridWidth
+		}
+		if item.GridHeight > gridH {
+			gridH = item.GridHeight
+		}
+		if len(item.Pieces) > 0 {
+			base = append(base, item.Pieces...)
+		} else if item.ImageID != 0 {
+			base = append(base, groundPiece(item.ImageID))
+		}
+	}
+	if len(base) == 0 {
+		base = append(base, groundPiece(changanWater))
+	}
+	combined := make([]SpritePiece, 0, len(base)+len(extra))
+	combined = append(combined, base...)
+	combined = append(combined, extra...)
+	m.SetCoordSplicedComponent(x, y, true, layerType, gridW, gridH, combined...)
+}
+
+// placeArchedBridge 逐格部署五格宽跨河拱桥，可通行桥面编码客户端高程以抬升角色站姿，两侧石栏与阶梯斜栏挂载至临桥水面格以确保卷轴重绘不裁剪
+func placeArchedBridge(m *MapScene, x0, x1, y0 int16) {
+	const bridgeRailLayer int8 = (30 << 2) | 2
+	waterRows := 0
+	firstWaterRow := -1
+	lastWaterRow := -1
+
+	for row, h := range changanBridgeProfile {
+		y := y0 + int16(row)
+		isWaterRow := cellIsWater(m, x1, y)
+		if isWaterRow {
+			waterRows++
+			if firstWaterRow < 0 {
+				firstWaterRow = row
+			}
+			lastWaterRow = row
+		}
+		archHere := isWaterRow && waterRows%3 == 0
+		m.setObstacleRect(x0, y, x1, y, false)
+
+		for x := x0; x <= x1; x++ {
+			ground := groundUnder(m, x, y)
+			if cellIsWater(m, x, y) {
+				ground = changanWater
+			}
+			isLeft := x == x0
+			isRight := x == x1
+			hasNorthBankFace := isLeft && row == firstWaterRow && !cellIsWater(m, x-1, y-1) && cellIsWater(m, x-1, y)
+			gridH := int8(2)
+			if archHere && isRight {
+				gridH = 4
+			}
+			layerType := int8((h << 2) | 2)
+			m.SetCoordSplicedComponent(x, y, false, layerType, 2, gridH, bridgeCellPieces(isRight, row, ground, archHere && isRight, hasNorthBankFace)...)
+		}
+	}
+
+	if firstWaterRow < 0 {
+		return
+	}
+
+	lx := x0 - 1
+	rx := x1 + 1
+	for row := firstWaterRow; row <= lastWaterRow; row++ {
+		y := y0 + int16(row)
+		h := changanBridgeProfile[row]
+
+		var leftPieces []SpritePiece
+		leftGW, leftGH := int8(2), int8(2)
+		switch row {
+		case firstWaterRow:
+			leftPieces = []SpritePiece{
+				isometricSprite(changanBridgePost, -10, -23-changanBridgeProfile[0], 1, -2, 0),
+				flatTop(changanBridgeDeck)(1, -2, changanBridgeProfile[0]),
+				isometricSprite(changanBridgeBalustrade, -11, -20-changanBridgeProfile[1], 1, -1, 0),
+				flatTop(changanBridgeDeck)(1, -1, changanBridgeProfile[1]),
+				isometricSprite(changanBridgeBalustrade, -11, -20-h, 1, 0, 0),
+			}
+			leftGH = 4
+		case lastWaterRow:
+			leftPieces = []SpritePiece{
+				isometricSprite(changanBridgeBalustrade, -11, -20-h, 1, 0, 0),
+				isometricSprite(changanBridgeStairRail, -21, -27-changanBridgeProfile[row+1], 1, 1, 0),
+			}
+			leftGW = 3
+		default:
+			leftPieces = []SpritePiece{
+				isometricSprite(changanBridgeBalustrade, -11, -20-h, 1, 0, 0),
+			}
+		}
+		appendWaterOverlay(m, lx, y, bridgeRailLayer, leftGW, leftGH, leftPieces...)
+
+		var rightPieces []SpritePiece
+		rightLayer, rightGW, rightGH := bridgeRailLayer, int8(2), int8(2)
+		switch row {
+		case firstWaterRow:
+			rightPieces = []SpritePiece{
+				isometricSprite(changanBridgePost, 0, -18-changanBridgeProfile[0], -1, -2, 0),
+				isometricSprite(changanBridgeBalustrade, -1, -15-changanBridgeProfile[1], -1, -1, 0),
+				isometricSprite(changanBridgeBalustrade, -1, -15-h, -1, 0, 0),
+			}
+			rightGH = 3
+		case lastWaterRow:
+			rightPieces = []SpritePiece{
+				isometricSprite(changanBridgeBalustrade, -1, -15-h, -1, 0, 0),
+				isometricSprite(changanBridgeStairRail, -11, -22-changanBridgeProfile[row+1], -1, 1, 0),
+			}
+			rightLayer, rightGW, rightGH = 1, 1, 1
+		default:
+			rightPieces = []SpritePiece{
+				isometricSprite(changanBridgeBalustrade, -1, -15-h, -1, 0, 0),
+			}
+		}
+		appendWaterOverlay(m, rx, y, rightLayer, rightGW, rightGH, rightPieces...)
 	}
 }
 
-func canalBankPieces(waterSouth, waterEast bool) []SpritePiece {
-	pieces := []SpritePiece{groundPiece(changanPlotBorder)}
-	if waterSouth {
-		pieces = append(pieces, SpritePiece{ImageID: changanBankFace, OffsetX: -10, OffsetY: -5})
+// bridgeCellPieces 生成拱桥单个可通行网格对应的地底、桥面、阶梯立面、东侧外立面与水上拱洞切片
+func bridgeCellPieces(isRight bool, row int, groundImageID int16, archHere, hasNorthBankFace bool) []SpritePiece {
+	h := changanBridgeProfile[row]
+	hasRiser := !(row+1 < len(changanBridgeProfile) && changanBridgeProfile[row+1] >= h)
+	pieces := []SpritePiece{groundPiece(groundImageID)}
+	if hasNorthBankFace {
+		pieces = append(pieces, SpritePiece{ImageID: changanBankFace, OffsetX: -10, OffsetY: -15})
 	}
-	if waterEast {
-		pieces = append(pieces, mirroredIsometricSprite(changanBankFace, 10, 0, 5, 0, 0))
+	pieces = append(pieces, flatTop(changanBridgeDeck)(0, 0, h))
+	if hasRiser {
+		pieces = append(pieces, isometricSprite(changanBridgeRiser, -10, 5-h, 0, 0, 0))
+	}
+	if isRight {
+		pieces = append(pieces, isometricSprite(changanBridgeSideWall, 0, 5-h, 0, 0, 0))
+	}
+	if archHere {
+		prevH := changanBridgeProfile[row-1]
+		pieces = append(pieces, isometricSprite(changanBridgeArch, -2, 2-prevH, 0, -1, 0))
 	}
 	return pieces
-}
-
-func placeArchedBridge(m *MapScene, x0, x1, y0 int16) {
-	waterRows := 0
-	for row := range changanBridgeProfile {
-		y := y0 + int16(row)
-		sx0, sx1 := bridgeRowSpan(m, x0, x1, y, row)
-		ground := changanPlotBorder
-		if cellIsWater(m, sx1, y) {
-			ground = changanWater
-			waterRows++
-		}
-		m.forEachCell(sx0, y, sx1-1, y, func(x, cy int16) {
-			if !cellIsWater(m, x, cy) {
-				m.fillRect(x, cy, x, cy, changanPlotBorder, false)
-			}
-		})
-		m.setObstacleRect(sx0, y, sx1, y, false)
-		archHere := ground == changanWater && waterRows%3 == 2
-		width := sx1 - sx0 + 1
-		m.SetCoordSplicedComponent(sx1, y, false, 2, int8(width), 1, bridgeRowPieces(width, row, ground, archHere)...)
-	}
-}
-
-func bridgeRowSpan(m *MapScene, x0, x1, y int16, row int) (int16, int16) {
-	if changanBridgeProfile[row] > 6 {
-		return x0, x1
-	}
-	if !cellIsWater(m, x0-1, y) {
-		x0--
-	}
-	if !cellIsWater(m, x1+1, y) {
-		x1++
-	}
-	return x0, x1
-}
-
-func bridgeRowPieces(width int16, row int, groundImageID int16, archHere bool) []SpritePiece {
-	h := changanBridgeProfile[row]
-	skin := stoneBoxSkin
-	if row+1 < len(changanBridgeProfile) && changanBridgeProfile[row+1] >= h {
-		skin.leftFace = nil
-	}
-	pieces := []SpritePiece{groundPiece(groundImageID)}
-	pieces = append(pieces, raisedBoxPieces(width, 1, h, skin)...)
-	if archHere {
-		pieces = append(pieces, isometricSprite(changanBridgeArch, -2, 2-h, 0, 0, 0))
-	}
-	return append(pieces,
-		isometricSprite(changanBridgeBalustrade, -12, -24-h, -(width-1), 0, 0),
-		isometricSprite(changanBridgeBalustrade, -2, -20-h, 0, 0, 0),
-	)
 }
 
 func placeArena(m *MapScene, x, y, w, d int16) {
@@ -558,6 +805,35 @@ func placeNorthApron(m *MapScene, x0, y0, x1, y1 int16) {
 			}
 		}
 		m.placeGroundedOnLayer(ax, 0, edge[ax], true, 2, 1, 1, pieces...)
+	}
+}
+
+// placeWestApron 在城西边界 x=0 处挂载向外延伸两格的地表裙边，利用高程编码与四格宽度避免卷轴脏条带裁剪
+func placeWestApron(m *MapScene, y0, y1 int16) {
+	const westApronLayer int8 = (16 << 2) | 2
+	for y := y0; y <= y1; y++ {
+		g := groundUnder(m, 0, y)
+		pieces := []SpritePiece{
+			flatTop(g)(-2, 0, 0),
+			flatTop(g)(-1, 0, 0),
+			flatTop(g)(0, 0, 0),
+		}
+		m.SetCoordSplicedComponent(0, y, true, westApronLayer, 4, 2, pieces...)
+	}
+}
+
+// placeGridFlowerBed 将花坛黄边与草坪直刷至地图栅格，并在内侧每格独立铺设花卉切片以规避多格地表重绘裁剪
+func placeGridFlowerBed(m *MapScene, b changanFlowerBed) {
+	m.fillRect(b.patch[0], b.patch[1], b.patch[2], b.patch[3], changanPlotBorder, false)
+	m.fillRect(b.bed[0], b.bed[1], b.bed[2], b.bed[3], changanGrass, false)
+	flowers := flowerPieces(0, 0, 0, 0, b.perSide, b.flowers...)
+	if b.perSide > 1 {
+		flowers = shiftPieces(flowers, 0, 2)
+	}
+	for y := b.bed[1]; y <= b.bed[3]; y++ {
+		for x := b.bed[0]; x <= b.bed[2]; x++ {
+			placeGroundDecor(m, x, y, 2, 2, flowers...)
+		}
 	}
 }
 
@@ -705,7 +981,8 @@ func flowerPotPieces(ox, oy int16) []SpritePiece {
 
 var changanFlowerBase = map[int16][2]int16{
 	changanFlowerOrange: {8, 11}, changanFlowerRed: {8, 14}, changanPotFlowers: {8, 16},
-	changanFlowerWhite: {8, 15}, changanGrassSpecks: {5, 6}, changanPebbles: {7, 8},
+	changanFlowerWhite: {8, 15}, changanFlowerPurple: {9, 13}, changanFlowerViolet: {8, 10},
+	changanGrassSpecks: {5, 6}, changanPebbles: {7, 8},
 }
 
 func flowerPieces(dx0, dy0, dx1, dy1, perSide int16, images ...int16) []SpritePiece {
@@ -792,6 +1069,206 @@ func palaceGatePieces(spanTiles, liftY int16, withPillars bool) []SpritePiece {
 		pieces = append(pieces, isometricSprite(changanHallRoof, -24, -43-liftY, -step, 0, 0))
 	}
 	return shiftPieces(pieces, 20, -10)
+}
+
+// southPalaceGatePieces 拼装南侧城门金檐红瓦翼楼，东翼附带前檐朱红立柱并与南门广场边沿对齐
+func southPalaceGatePieces(spanTiles, liftY int16, withPillars bool) []SpritePiece {
+	var pieces []SpritePiece
+	if withPillars {
+		ox, oy := int16(6), 18-liftY
+		pieces = append(pieces,
+			standingSprite(changanPillarBase, 5, 17, ox, oy, 0),
+			standingSprite(changanPalacePillar, 4, 16, ox, oy-8, 0),
+			standingSprite(changanPalacePillar, 4, 16, ox, oy-22, 0),
+		)
+	}
+	for step := spanTiles - 1; step >= 1; step-- {
+		pieces = append(pieces, mirroredIsometricSprite(changanPalaceEaveMid, 56, -24, -46-liftY, -step, 0))
+	}
+	pieces = append(pieces, mirroredIsometricSprite(changanPalaceEaveEnd, 66, -24, -46-liftY, 0, 0))
+	for step := spanTiles - 1; step >= 0; step-- {
+		pieces = append(pieces, isometricSprite(changanHallRoof, -24, -43-liftY, -step, 0, 0))
+	}
+	return shiftPieces(pieces, 16, -6)
+}
+
+// westPalaceGatePieces 拼装西侧城门金檐红瓦翼楼，沿纵轴展开并朝向城内东南广场
+func westPalaceGatePieces(wing changanWestGateWing) []SpritePiece {
+	var pieces []SpritePiece
+	if wing.withPillars {
+		for _, dyP := range [2]int16{-(wing.span - 1), 0} {
+			ox := -10*dyP - 6
+			oy := 5*dyP + 12 - wing.liftY
+			pieces = append(pieces,
+				standingSprite(changanPillarBase, 5, 17, ox, oy, 0),
+				standingSprite(changanPalacePillar, 4, 16, ox, oy-8, 0),
+				standingSprite(changanPalacePillar, 4, 16, ox, oy-22, 0),
+			)
+		}
+	}
+	for step := wing.span - 1; step >= 1; step-- {
+		pieces = append(pieces, isometricSprite(changanPalaceEaveMid, -32, -46-wing.liftY, 0, -step, 0))
+	}
+	pieces = append(pieces, isometricSprite(changanPalaceEaveEnd, -42, -46-wing.liftY, 0, 0, 0))
+	for step := wing.span - 1; step >= 0; step-- {
+		pieces = append(pieces, mirroredIsometricSprite(changanHallRoof, 34, -8, -41-wing.liftY, 0, -step))
+	}
+	return shiftPieces(pieces, wing.shiftX, wing.shiftY)
+}
+
+// nwDarkHousePieces 拼装西市北段青灰重檐阁楼，包含闭合米白山墙、格栅窗、下层灰瓦廊檐、竖幅布幌与悬灯
+func nwDarkHousePieces() []SpritePiece {
+	pieces := []SpritePiece{
+		mirroredIsometricSprite(changanCreamWall, 23, -38, -17, -1, 0),
+		mirroredIsometricSprite(changanCreamFill, 23, -26, -12, -1, 0),
+		mirroredIsometricSprite(changanCreamGable, 22, -38, -36, -1, 0),
+		mirroredIsometricSprite(changanCreamFill, 23, -28, -39, -1, 0),
+		mirroredIsometricSprite(changanCreamGable, 22, -20, -32, -1, 0),
+		mirroredIsometricSprite(changanDarkLattice, 20, -28, -19, -1, 0),
+		isometricSprite(changanCreamWall, -12, -20, 0, -1, 0),
+		isometricSprite(changanCreamWall, -12, -20, 0, -2, 0),
+		isometricSprite(changanCreamWall, -12, -20, 0, -3, 0),
+		isometricSprite(changanDarkLattice, -12, -22, 0, -1, 0),
+		isometricSprite(changanDarkLattice, -12, -22, 0, -2, 0),
+		standingSprite(changanPillarBase, 5, 17, -4, 8, 0),
+		standingSprite(changanPalacePillar, 4, 16, -4, 0, 0),
+		standingSprite(changanPalacePillar, 4, 16, -4, -14, 0),
+		standingSprite(changanPalacePillar, 4, 16, -4, -22, 0),
+		standingSprite(changanPillarBase, 5, 17, 36, -12, 0),
+		standingSprite(changanPalacePillar, 4, 16, 36, -20, 0),
+		standingSprite(changanPalacePillar, 4, 16, 36, -32, 0),
+		isometricSprite(changanVerandaEave, -36, -29, 0, 0, 0),
+		isometricSprite(changanVerandaCorner, -16, -25, 0, 0, 0),
+		mirroredIsometricSprite(changanVerandaEave, 23, -2, -29, 0, -1),
+		mirroredIsometricSprite(changanVerandaEave, 23, -2, -29, 0, -2),
+		standingSprite(changanClothBanner, 4, 0, -30, -35, 0),
+		standingSprite(changanSmallLantern, 3, 0, -38, -23, 0),
+		standingSprite(changanSmallLantern, 3, 0, -6, -14, 0),
+		standingSprite(changanSmallLantern, 3, 0, 42, -32, 0),
+		isometricSprite(changanPalaceEaveMid, -34, -53, 0, -3, 0),
+		isometricSprite(changanPalaceEaveMid, -34, -53, 0, -2, 0),
+		isometricSprite(changanPalaceEaveMid, -34, -53, 0, -1, 0),
+		isometricSprite(changanPalaceEaveEnd, -44, -53, 0, 0, 0),
+		mirroredIsometricSprite(changanDarkRoof, 34, -10, -48, 0, -3),
+		mirroredIsometricSprite(changanDarkRoof, 34, -10, -48, 0, -2),
+		mirroredIsometricSprite(changanDarkRoof, 34, -10, -48, 0, -1),
+		mirroredIsometricSprite(changanDarkRoof, 34, -10, -48, 0, 0),
+	}
+	return shiftPieces(pieces, -14, 0)
+}
+
+// swRedHousePieces 拼装西门南侧红瓦铺面民居，包含闭合西南山墙、格栅窗、正门双柱、金脊红瓦、双侧悬灯与墙角陶瓮
+func swRedHousePieces() []SpritePiece {
+	pieces := []SpritePiece{
+		mirroredIsometricSprite(changanCreamWall, 23, -36, -18, -1, 0),
+		mirroredIsometricSprite(changanCreamFill, 23, -25, -13, -1, 0),
+		mirroredIsometricSprite(changanCreamGable, 22, -36, -32, -1, 0),
+		mirroredIsometricSprite(changanCreamFill, 23, -26, -32, -1, 0),
+		mirroredIsometricSprite(changanCreamGable, 22, -20, -28, -1, 0),
+		mirroredIsometricSprite(changanDarkLattice, 20, -28, -19, -1, 0),
+		isometricSprite(changanCreamWall, -12, -20, 0, -1, 0),
+		isometricSprite(changanCreamWall, -12, -20, 0, -2, 0),
+		isometricSprite(changanHallDoor, -6, -24, 0, -1, 0),
+		standingSprite(changanPillarBase, 5, 17, -4, 8, 0),
+		standingSprite(changanPalacePillar, 4, 16, -4, 0, 0),
+		standingSprite(changanPalacePillar, 4, 16, -4, -13, 0),
+		standingSprite(changanPillarBase, 5, 17, 26, -7, 0),
+		standingSprite(changanPalacePillar, 4, 16, 26, -15, 0),
+		standingSprite(changanPalacePillar, 4, 16, 26, -25, 0),
+		isometricSprite(changanPalaceEaveMid, -32, -44, 0, -2, 0),
+		isometricSprite(changanPalaceEaveMid, -32, -44, 0, -1, 0),
+		isometricSprite(changanPalaceEaveEnd, -42, -44, 0, 0, 0),
+		mirroredIsometricSprite(changanHallRoof, 34, -8, -39, 0, -2),
+		mirroredIsometricSprite(changanHallRoof, 34, -8, -39, 0, -1),
+		mirroredIsometricSprite(changanHallRoof, 34, -8, -39, 0, 0),
+		standingSprite(changanSmallLantern, 3, 0, -2, -20, 0),
+		standingSprite(changanSmallLantern, 3, 0, 31, -28, 0),
+		standingSprite(changanClayJar, 8, 15, -36, 4, 0),
+	}
+	return shiftPieces(pieces, -14, 2)
+}
+
+// westHouseFlowersPieces 拼装西市阁楼南侧墙根紫红花卉点缀
+func westHouseFlowersPieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanFlowerPurple, 9, 13, -14, 0, 0),
+		standingSprite(changanFlowerRed, 8, 14, -4, 4, 0),
+	}
+}
+
+// twinSunflowerPieces 拼装西市路旁并蒂生长的双株向日葵
+func twinSunflowerPieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanSunflower, 13, 38, -16, -2, 0),
+		standingSprite(changanSunflower, 13, 38, -26, 3, 0),
+	}
+}
+
+// mapleTreePieces 拼装西市北街口多层橙红秋枫树冠与主干
+func mapleTreePieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanMapleTrunk, 28, 66, -16, -4, 0),
+		standingSprite(changanMapleLeafA, 24, 22, -28, -40, 0),
+		standingSprite(changanMapleLeafB, 24, 22, -6, -44, 0),
+		standingSprite(changanMapleLeafMid, 19, 28, -26, -54, 0),
+		standingSprite(changanMapleLeafTop, 14, 24, -14, -62, 0),
+		standingSprite(changanMapleLeafB, 24, 22, -20, -50, 0),
+		standingSprite(changanMapleLeafLow, 12, 12, -2, -36, 0),
+		standingSprite(changanMapleLeafSide, 11, 16, -32, -52, 0),
+	}
+}
+
+// bigGreenTreePieces 拼装西南绿地公园中央茂盛翠绿大树
+func bigGreenTreePieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanGreenTrunk, 15, 45, 0, 4, 0),
+		standingSprite(changanGreenLeafC, 19, 22, -18, -22, 0),
+		standingSprite(changanGreenLeafD, 20, 26, 16, -22, 0),
+		standingSprite(changanGreenLeafC, 19, 22, 0, -28, 0),
+		standingSprite(changanGreenLeafA, 19, 22, -14, -38, 0),
+		standingSprite(changanGreenLeafB, 20, 26, 10, -40, 0),
+		standingSprite(changanGreenLeafA, 19, 22, -2, -54, 0),
+		standingSprite(changanGreenLeafB, 20, 26, 0, -44, 0),
+	}
+}
+
+// nwVeggieRackPieces 拼装西北草坪三层竹编晾菜木架与一旁小陶坛
+func nwVeggieRackPieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanSmallJar, 7, 16, -12, -16, 0),
+		standingSprite(changanVeggieTray, 11, 14, 0, 0, 0),
+		standingSprite(changanVeggieTray, 11, 14, 0, -10, 0),
+		standingSprite(changanVeggieTray, 11, 14, 0, -20, 0),
+		standingSprite(changanRackPost, 2, 12, -9, 2, 0),
+		standingSprite(changanRackPost, 2, 12, -9, -10, 0),
+		standingSprite(changanRackPost, 2, 12, 9, 2, 0),
+		standingSprite(changanRackPost, 2, 12, 9, -10, 0),
+	}
+}
+
+// nwVeggieSideTrayPieces 拼装西北菜架右侧菜筐与点缀红花
+func nwVeggieSideTrayPieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanVeggieTray, 11, 14, 4, 2, 0),
+		standingSprite(changanFlowerRed, 8, 14, -8, -8, 0),
+	}
+}
+
+// swParkPropsPieces 拼装西南公园大树下陶瓮、小坛与草编竹篓组合
+func swParkPropsPieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanClayJar, 8, 15, -4, 0, 0),
+		standingSprite(changanSmallJar, 7, 16, 8, 4, 0),
+		standingSprite(changanBasket, 8, 20, 12, -6, 0),
+	}
+}
+
+// swOuterTubsPieces 拼装西南外侧草坪路边双联青菜簸箕
+func swOuterTubsPieces() []SpritePiece {
+	return []SpritePiece{
+		standingSprite(changanGreenTub, 18, 14, 0, 0, 0),
+		standingSprite(changanVeggieTray, 11, 14, 16, 6, 0),
+	}
 }
 
 // redHallSections 分三处视口安全锚点 (63,2)、(66,2)、(67,2) 拼装东北角完整九开间红瓦府邸，全部落于合法正坐标 y=2 内并完整闭合山墙与通长白脊
