@@ -50,6 +50,10 @@ const (
 	defaultBattleEnemyHitDamage  int32 = 36
 	defaultBattleDefendDamage    int32 = 12
 	defaultBattleHealAmount      int32 = 240
+
+	trialMonsterHPPercentPerLevel  = 0.30 // 试炼怪物每提升 1 级增加的生命百分比
+	trialMonsterAtkPercentPerLevel = 0.05 // 试炼怪物每提升 1 级增加的攻击力百分比
+	maxBattleUnitDisplayLevel      = 127  // 客户端参战封包单字节可承载的最高显示等级
 	defaultBattleSkillMPCost     int32 = 15
 	defaultBattleSkillSPGain     int16 = 15
 	defaultBattleAttackSPGain    int16 = 10
@@ -608,6 +612,74 @@ func healingBattleEffect(targetID, heal int32) BattleEffect {
 	}
 }
 
+// manaRestoreBattleEffect 构建战内法力恢复数值飘字效果
+func manaRestoreBattleEffect(targetID, amount int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    amount,
+		Code:       0,
+		EffectType: battleEffectCurrentMP,
+		Delta:      amount,
+		Text:       fmt.Sprintf("+%d", amount),
+		Trailing:   1,
+	}
+}
+
+// resolveBattleConsumableEffects 解析战内消耗品的单次气血与法力恢复总量
+func resolveBattleConsumableEffects(item *Item) (healAmount, manaAmount int32) {
+	hpGain, mpGain := resolveConsumableRestore(item)
+	if hpGain <= 0 && mpGain <= 0 {
+		return defaultBattleHealAmount, 0
+	}
+	return hpGain, mpGain
+}
+
+// applyConsumableRestoreEffects 对参战单位应用药品的气血与法力恢复并生成战报效果列表
+func applyConsumableRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, itemHeal, itemMana int32) []BattleEffect {
+	if itemHeal <= 0 && itemMana <= 0 {
+		itemHeal = defaultBattleHealAmount
+	}
+	effects := make([]BattleEffect, 0, 2)
+	if itemHeal > 0 {
+		heal := itemHeal
+		if *hp+heal > maxHP {
+			heal = maxHP - *hp
+		}
+		if heal < 0 {
+			heal = 0
+		}
+		*hp += heal
+		effects = append(effects, healingBattleEffect(targetID, heal))
+	}
+	if itemMana > 0 {
+		mana := itemMana
+		if *mp+mana > maxMP {
+			mana = maxMP - *mp
+		}
+		if mana < 0 {
+			mana = 0
+		}
+		*mp += mana
+		effects = append(effects, manaRestoreBattleEffect(targetID, mana))
+	}
+	return effects
+}
+
+// syncConsumedBagItem 在消耗品扣减后向客户端同步更新背包格数量或移除空叠堆
+func (s *GameSession) syncConsumedBagItem(item *Item, remaining, gridSlot int16) {
+	if s == nil || item == nil {
+		return
+	}
+	if remaining == 0 {
+		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+		ackPkt.AddShort(3)
+		ackPkt.AddInt(int32(item.InstanceID))
+		_ = s.SendPacket(ackPkt)
+		return
+	}
+	s.sendItemSyncPacket(item, 0, gridSlot)
+}
+
 func resourceBattleEffect(targetID int32, resourceType string, cost int32) (BattleEffect, bool) {
 	if cost <= 0 {
 		return BattleEffect{}, false
@@ -775,9 +847,48 @@ func newBattleFinishPacket(playerID int32) *protocol.Packet {
 		AddInt(0)
 }
 
+func clampBattleUnitLevel(level int16) int8 {
+	if level < 1 {
+		return 1
+	}
+	if level > maxBattleUnitDisplayLevel {
+		return maxBattleUnitDisplayLevel
+	}
+	return int8(level)
+}
+
+func scaleTrialMonsterStat(base int32, level int16, ratePerLevel float64) int32 {
+	if base <= 0 {
+		return 0
+	}
+	delta := int(level) - 1
+	if delta <= 0 {
+		return base
+	}
+	scaled := math.Round(float64(base) * (1.0 + ratePerLevel*float64(delta)))
+	if scaled < 1 {
+		return 1
+	}
+	if scaled >= float64(math.MaxInt32) {
+		return math.MaxInt32
+	}
+	return int32(scaled)
+}
+
+func resolveBattleEnemyAvatarID(modelID int32) int16 {
+	if modelID >= 100000 && modelID < 300000 {
+		tail := modelID % 100
+		if (modelID < 200000 && tail >= 11 && tail <= 14) || (modelID >= 200000 && tail >= 21 && tail <= 24) {
+			return int16(tail)
+		}
+	}
+	return 0
+}
+
 func newBattleCombatantPacket(
 	entityID, modelID int32,
-	sect, camp int16,
+	level int16,
+	avatarID, camp int16,
 	currentHP, maxHP, currentMP, maxMP, unitID int32,
 	name string,
 	currentSP, combatantType, position int16,
@@ -792,8 +903,8 @@ func newBattleCombatantPacket(
 		AddInt(0).
 		AddInt(0).
 		AddInt(currentHP).
-		AddByte(120).
-		AddShort(sect).
+		AddByte(clampBattleUnitLevel(level)).
+		AddShort(avatarID).
 		AddShort(camp).
 		AddInt(0).
 		AddShort(0).
@@ -829,7 +940,8 @@ func (s *GameSession) sendBattleCombatants() {
 	_ = s.SendPacket(newBattleCombatantPacket(
 		b.playerUnitID,
 		playerModel,
-		p.SectID,
+		int16(p.Level),
+		ResolvePlayerAvatarID(p.SpriteID, p.RaceCode, p.Gender),
 		1,
 		p.HP,
 		p.TotalStats.MaxHP,
@@ -856,14 +968,11 @@ func (s *GameSession) sendBattleCombatants() {
 		if modelID <= 0 {
 			modelID = trialPlayerModelID
 		}
-		sect := enemy.Sect
-		if sect == 0 {
-			sect = 41
-		}
 		_ = s.SendPacket(newBattleCombatantPacket(
 			enemy.ID,
 			modelID,
-			sect,
+			enemy.Level,
+			resolveBattleEnemyAvatarID(modelID),
 			2,
 			enemy.HP,
 			enemy.MaxHP,
@@ -975,6 +1084,65 @@ func (s *GameSession) applyStartOfBattleToggleSkill() {
 	s.SendSystemNotice(fmt.Sprintf("系统：【%s】已在进入战斗时启动，永久增益已生效！", toggleName))
 }
 
+// resolveTrialEnemyLevel 计算试炼怪物动态等级：单人取角色自身等级，组队取参战队伍成员平均等级
+func (s *GameSession) resolveTrialEnemyLevel() int16 {
+	if s == nil || s.player == nil {
+		return 1
+	}
+	leaderLevel := int16(s.player.Level)
+	if leaderLevel < 1 {
+		leaderLevel = 1
+	}
+	if GlobalTeamHub.Leader(s.player.CharID) != s.player.CharID {
+		return leaderLevel
+	}
+	followers := GlobalTeamHub.Followers(s.player.CharID)
+	if len(followers) == 0 {
+		return leaderLevel
+	}
+
+	leaderMapID := s.player.MapID
+	if s.scene != nil && s.scene.MapID > 0 {
+		leaderMapID = s.scene.MapID
+	}
+
+	totalLevel := int32(leaderLevel)
+	count := int32(1)
+	for _, memberID := range followers {
+		if count >= maxTeamMembers {
+			break
+		}
+		member, ok := GlobalSceneHub.GetSession(memberID)
+		if !ok || member == nil || member == s || member.isClosed() {
+			continue
+		}
+		member.mu.Lock()
+		eligible := !member.closed.Load() && member.stage == StageInWorld && member.player != nil &&
+			(member.battle == nil || !member.battle.active)
+		if eligible {
+			memberMapID := member.player.MapID
+			if member.scene != nil && member.scene.MapID > 0 {
+				memberMapID = member.scene.MapID
+			}
+			if memberMapID == leaderMapID {
+				lvl := member.player.Level
+				if lvl < 1 {
+					lvl = 1
+				}
+				totalLevel += int32(lvl)
+				count++
+			}
+		}
+		member.mu.Unlock()
+	}
+
+	avg := int16(math.Round(float64(totalLevel) / float64(count)))
+	if avg < 1 {
+		return 1
+	}
+	return avg
+}
+
 // StartTrialBattle 实现 npc.SessionBridge 接口，针对指定试炼或战斗类 NPC 启动回合制战斗
 func (s *GameSession) StartTrialBattle(npcDef *npc.Definition) bool {
 	if s.player == nil || npcDef == nil {
@@ -988,18 +1156,13 @@ func (s *GameSession) StartTrialBattle(npcDef *npc.Definition) bool {
 	if enemyName == "" {
 		enemyName = "试炼剑客"
 	}
-	enemyLevel := npcDef.Stats.Level
-	if enemyLevel <= 0 {
-		enemyLevel = 5
+	enemyLevel := s.resolveTrialEnemyLevel()
+	baseMaxHP := npcDef.Stats.MaxHP
+	if baseMaxHP <= 0 {
+		baseMaxHP = 600
 	}
-	enemyMaxHP := npcDef.Stats.MaxHP
-	if enemyMaxHP <= 0 {
-		enemyMaxHP = 600
-	}
-	enemyHP := npcDef.Stats.HP
-	if enemyHP <= 0 {
-		enemyHP = enemyMaxHP
-	}
+	enemyMaxHP := scaleTrialMonsterStat(baseMaxHP, enemyLevel, trialMonsterHPPercentPerLevel)
+	enemyHP := enemyMaxHP
 	enemyMaxMP := npcDef.Stats.MaxMP
 	if enemyMaxMP <= 0 {
 		enemyMaxMP = 300
@@ -1008,14 +1171,16 @@ func (s *GameSession) StartTrialBattle(npcDef *npc.Definition) bool {
 	if enemyMP <= 0 {
 		enemyMP = enemyMaxMP
 	}
-	physAtk := npcDef.Stats.PhysAtk
-	if physAtk <= 0 {
-		physAtk = 80
+	basePhysAtk := npcDef.Stats.PhysAtk
+	if basePhysAtk <= 0 {
+		basePhysAtk = 80
 	}
-	magAtk := npcDef.Stats.MagAtk
-	if magAtk <= 0 {
-		magAtk = 60
+	physAtk := scaleTrialMonsterStat(basePhysAtk, enemyLevel, trialMonsterAtkPercentPerLevel)
+	baseMagAtk := npcDef.Stats.MagAtk
+	if baseMagAtk <= 0 {
+		baseMagAtk = 60
 	}
+	magAtk := scaleTrialMonsterStat(baseMagAtk, enemyLevel, trialMonsterAtkPercentPerLevel)
 	physDef := npcDef.Stats.PhysDef
 	if physDef <= 0 {
 		physDef = 50
@@ -1101,6 +1266,9 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 		if enemies[i].HP <= 0 {
 			enemies[i].HP = enemies[i].MaxHP
 		}
+		if enemies[i].Level <= 0 {
+			enemies[i].Level = 1
+		}
 	}
 
 	primary := enemies[0]
@@ -1133,8 +1301,8 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 	s.applyStartOfBattleToggleSkill()
 	_ = s.SendPacket(newBattleEnterTurnPacket(p.CharID, s.battle.round))
 
-	log.Printf("[Battle] 玩家 %s (ID: %d) 进入回合制战斗: 对阵 %s (HP: %d/%d)",
-		p.Name, p.CharID, primary.Name, primary.HP, primary.MaxHP)
+	log.Printf("[Battle] 玩家 %s (ID: %d) 进入回合制战斗: 对阵 %s (Lv: %d, HP: %d/%d, Atk: %d)",
+		p.Name, p.CharID, primary.Name, primary.Level, primary.HP, primary.MaxHP, primary.PhysAtk)
 	return true
 }
 
@@ -1332,30 +1500,22 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 
 	case battleActionUseItem:
 		var (
-			item *Item
-			ok   bool
+			item      *Item
+			remaining int16
+			gridSlot  int16
+			ok        bool
 		)
 		if cmd.SkillID > 0 {
-			item, ok = p.ConsumeBagConsumable(int64(cmd.SkillID))
+			item, remaining, gridSlot, ok = p.ConsumeBagConsumableWithSync(int64(cmd.SkillID))
 		}
 		if !ok || item == nil {
 			s.SendSystemNotice("随身背包中没有可用的战斗药品。")
 			return false, BattleOutcomeContinue
 		}
-		healAmount := defaultBattleHealAmount
-		itemName := item.Name
-		if item.Stats.MaxHP > 0 {
-			healAmount = item.Stats.MaxHP
-		}
-
+		s.syncConsumedBagItem(item, remaining, gridSlot)
+		healAmount, manaAmount := resolveBattleConsumableEffects(item)
 		targetID := b.playerUnitID
-		if p.HP+healAmount > p.TotalStats.MaxHP {
-			healAmount = p.TotalStats.MaxHP - p.HP
-		}
-		if healAmount < 0 {
-			healAmount = 0
-		}
-		p.HP += healAmount
+		effects := applyConsumableRestoreEffects(targetID, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, healAmount, manaAmount)
 
 		s.sendBattleActionWithEffects(
 			b.playerUnitID,
@@ -1363,8 +1523,8 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 			0,
 			targetID,
 			0,
-			itemName,
-			healingBattleEffect(targetID, healAmount),
+			item.Name,
+			effects...,
 		)
 		return false, BattleOutcomeContinue
 
@@ -1789,12 +1949,10 @@ func (s *GameSession) buildSparSubmittedCommandLocked(b *BattleSession, cmd Batt
 		sub.skillLvl = skillLevel
 	case battleActionUseItem:
 		if cmd.SkillID > 0 {
-			if item, ok := s.player.ConsumeBagConsumable(int64(cmd.SkillID)); ok && item != nil {
+			if item, remaining, gridSlot, ok := s.player.ConsumeBagConsumableWithSync(int64(cmd.SkillID)); ok && item != nil {
+				s.syncConsumedBagItem(item, remaining, gridSlot)
 				sub.itemName = item.Name
-				sub.itemHeal = defaultBattleHealAmount
-				if item.Stats.MaxHP > 0 {
-					sub.itemHeal = item.Stats.MaxHP
-				}
+				sub.itemHeal, sub.itemMana = resolveBattleConsumableEffects(item)
 			}
 		}
 	}

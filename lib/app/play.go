@@ -127,6 +127,8 @@ type GameSession struct {
 
 	battle                      *BattleSession
 	suppressNextBattleMapReload bool
+	hasSyncedRealmBadge         bool
+	lastSyncedRealmBadge        int8
 }
 
 // NewGameSession 为新接入的 TCP 连接创建会话实体
@@ -658,6 +660,12 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.sceneReady = false
 	s.stage = StageInWorld
 
+	// 登录进图前清理历史装备强化等级并重算属性写回存档，避免下发过期的强化战力与外观
+	if player.ClearAllEquipmentEnhancements() {
+		player.RecalculateStats()
+		_ = s.SavePlayer()
+	}
+
 	// 地图改版或边界收缩后，若存档坐标落入阻挡或界外，自动校正至最近的可通行落点并写回存档
 	if scene != nil && (player.MapID != scene.MapID || scene.IsObstacle(player.X, player.Y)) {
 		oldX, oldY := player.X, player.Y
@@ -810,6 +818,8 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 	}
 
 	_ = s.SendPacket(resp)
+	s.hasSyncedRealmBadge = true
+	s.lastSyncedRealmBadge = p.RealmBadge
 }
 
 // sendMovement 下发角色坐标移动同步包（OpCode 1005）
@@ -1286,6 +1296,14 @@ func (s *GameSession) sendCharacterAttributesPanel() {
 	}
 	p := s.player
 	p.RecalculateStats()
+	powerTotal := int32(ComputePlayerPowerBreakdown(p).GrandTotal)
+
+	if !s.hasSyncedRealmBadge || s.lastSyncedRealmBadge != p.RealmBadge {
+		_ = s.SendPacket(newRealmBadgeUpdatePacket(p.CharID, p.RealmBadge))
+		s.hasSyncedRealmBadge = true
+		s.lastSyncedRealmBadge = p.RealmBadge
+		s.syncSceneRealmBadge()
+	}
 
 	specUnlocked := int8(0)
 	if p.Build.SpecUnlocked {
@@ -1307,7 +1325,7 @@ func (s *GameSession) sendCharacterAttributesPanel() {
 	attrResp.AddShort(p.Build.EquipmentBonus.Vitality)
 	attrResp.AddShort(p.Build.EquipmentBonus.Intellect)
 	attrResp.AddShort(p.Build.EquipmentBonus.Agility)
-	attrResp.AddInt(p.TotalStats.PhysAtk)
+	attrResp.AddInt(powerTotal)
 	attrResp.AddShort(p.Build.BuildTwo.Strength)
 	attrResp.AddShort(p.Build.BuildTwo.Defense)
 	attrResp.AddShort(p.Build.BuildTwo.Vitality)
@@ -1625,7 +1643,7 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	protoID := config.ClientPrototypeID(item.TemplateID, item.Quality)
 	identifiedShort := int16(0)
 	levelByte := int8(0)
-	itemFlags := int32(0)
+	ucMonopoly := int16(0)
 	if isEquip {
 		if item.IsIdentified {
 			identifiedShort = 1
@@ -1656,7 +1674,7 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 		shortMaxDur = int16(maxStack)
 		protoID = config.NormalizeGemTemplateID(item.TemplateID)
 		if maxStack > 1 {
-			itemFlags = 0x80
+			ucMonopoly = 0x80
 		}
 	}
 
@@ -1673,19 +1691,27 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	pkt.AddInt(int32(item.RequiredLevel))  // 穿戴需求等级
 	pkt.AddInt(protoID)
 	pkt.AddString(item.Name)               // 物品名称
-	syncSect := int16(item.RequiredSect)
-	if item.RequiredSect == config.SectGroupPhysical || item.RequiredSect == config.SectGroupMagic {
-		syncSect = 0
+	pkt.AddShort(ucMonopoly)               // 物品独占与叠堆标记（0x80 允许叠堆显示数量角标）
+	userRule := int16(0)
+	if !isEquip && item.Type == ItemTypeConsumable {
+		userRule = 3140
 	}
-	pkt.AddShort(syncSect)                 // 门派限制代码
-	pkt.AddShort(0)                        // 打造属性
+	pkt.AddShort(userRule)                 // 物品使用规则标记（药品需 3140 以允许战内与战外使用）
 	pkt.AddByte(levelByte)                 // 客户端悬浮框展示的装备穿戴等级（无符号字节 0..255）
 	boundByte := int8(0)
 	if item.IsBind {
 		boundByte = 1
 	}
 	pkt.AddByte(boundByte)                 // 绑定标记
-	pkt.AddInt(itemFlags)                  // 物品扩展标记（0x80 允许叠堆显示数量角标）
+	reqPro := int32(0)
+	if isEquip {
+		syncSect := int16(item.RequiredSect)
+		if item.RequiredSect == config.SectGroupPhysical || item.RequiredSect == config.SectGroupMagic {
+			syncSect = 0
+		}
+		reqPro = int32(syncSect)
+	}
+	pkt.AddInt(reqPro)                     // 穿戴门派限制代码（非装备道具为 0）
 	pkt.AddByte(0)                         // 预留标记
 	pkt.AddInt(0)                          // 预留扩展字段
 	pkt.AddInt(0)                          // 预留扩展字段
@@ -1786,6 +1812,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 	if gemTpl, ok := config.GetGemTemplate(itemID); ok && gemTpl != nil {
 		return gemTpl.TemplateID, config.FormatGemDetailDescription(gemTpl, 0)
 	}
+	if potionSpec, ok := config.GetPotionSpec(itemID); ok && potionSpec != nil {
+		return potionSpec.TemplateID, config.FormatPotionDetailDescription(potionSpec, 0)
+	}
 	return itemID, formatUnknownItem(itemID)
 }
 
@@ -1818,6 +1847,10 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 	case 4, 5:
 		instanceIDVal, ok := pkt.GetInteger(1)
 		if !ok {
+			return
+		}
+		if bagItem, _, ok := s.player.FindBagItem(int64(instanceIDVal)); ok && bagItem != nil && bagItem.Type == ItemTypeConsumable && bagItem.Slot == EquipSlotNone {
+			s.handleUseConsumableItem(int64(instanceIDVal))
 			return
 		}
 		s.handleEquipItem(int64(instanceIDVal))
@@ -2146,6 +2179,37 @@ func (s *GameSession) handleDropBagItem(instanceID int64) {
 	log.Printf("[GameDispatcher] 玩家 %s 丢弃随身背包物品: %s (ID %d)", s.player.Name, droppedItem.Name, droppedItem.InstanceID)
 }
 
+// handleUseConsumableItem 处理客户端在随身背包中使用回血、回蓝消耗品（1009 SubCmd 4/5）
+func (s *GameSession) handleUseConsumableItem(instanceID int64) {
+	if s.player == nil {
+		return
+	}
+	item, hpRestored, mpRestored, remaining, gridSlot, err := s.player.UseBagConsumable(instanceID)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		return
+	}
+	if remaining == 0 {
+		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+		ackPkt.AddShort(3)
+		ackPkt.AddInt(int32(item.InstanceID))
+		_ = s.SendPacket(ackPkt)
+	} else {
+		s.sendItemSyncPacket(item, 0, gridSlot)
+	}
+	s.SyncVitals()
+	_ = s.SavePlayer()
+
+	switch {
+	case hpRestored > 0 && mpRestored > 0:
+		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点气血、%d 点法力", item.Name, hpRestored, mpRestored))
+	case hpRestored > 0:
+		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点气血", item.Name, hpRestored))
+	default:
+		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点法力", item.Name, mpRestored))
+	}
+}
+
 // sendBagCapacityAndWealthSync 向客户端同步背包扩容编码及最新仙晶银两余额（OpCode 1017）
 func (s *GameSession) sendBagCapacityAndWealthSync() {
 	if s.player == nil {
@@ -2383,7 +2447,7 @@ func (s *GameSession) SyncWealth() {
 	_ = s.SavePlayer()
 }
 
-// SyncVitals 向客户端实时同步当前气血、法力、上限及怒气属性（OpCode 1017）
+// SyncVitals 向客户端实时同步当前气血、法力、上限、怒气与实力徽章属性（OpCode 1017）
 func (s *GameSession) SyncVitals() {
 	if s.player == nil {
 		return
@@ -2392,7 +2456,7 @@ func (s *GameSession) SyncVitals() {
 	pkt := protocol.NewPacket(protocol.OpPlayerWealth)
 	pkt.AddByte(0)
 	pkt.AddInt(p.CharID)
-	pkt.AddInt(5)
+	pkt.AddInt(6)
 	pkt.AddInt(10)
 	pkt.AddInt(p.HP)
 	pkt.AddInt(11)
@@ -2403,7 +2467,12 @@ func (s *GameSession) SyncVitals() {
 	pkt.AddInt(p.TotalStats.MaxMP)
 	pkt.AddInt(14)
 	pkt.AddInt(int32(p.SP))
+	pkt.AddInt(39)
+	pkt.AddInt(int32(p.RealmBadge))
 	_ = s.SendPacket(pkt)
+	s.hasSyncedRealmBadge = true
+	s.lastSyncedRealmBadge = p.RealmBadge
+	s.syncSceneRealmBadge()
 	s.broadcastTeamVitals(p.CharID, pkt)
 }
 

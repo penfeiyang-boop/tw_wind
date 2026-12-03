@@ -472,6 +472,23 @@ func normalizeLegacyWingTemplateID(templateID int32) (int32, int8, bool) {
 	}
 }
 
+func (item *Item) applyComputedBaseStats(tpl *config.EquipmentTemplate, quality int8) {
+	if item == nil || tpl == nil {
+		return
+	}
+	computed := tpl.ComputeStats(quality, 0)
+	item.Stats.PhysAtk = computed.PhysAtk
+	item.Stats.MagAtk = computed.MagAtk
+	item.Stats.PhysDef = computed.PhysDef
+	item.Stats.MagDef = computed.MagDef
+	item.Stats.MaxHP = computed.MaxHP
+	item.Stats.MaxMP = computed.MaxMP
+	item.Stats.Speed = int16(computed.Speed)
+	item.Stats.Hit = int16(computed.Hit)
+	item.Stats.Dodge = int16(computed.Dodge)
+	item.Stats.PhysCrit = int16(computed.Crit) * 100
+}
+
 // SyncMetaFromTemplate 从配置模板同步装备的槽位、需求等级、门派与默认品质等静态元信息
 func (item *Item) SyncMetaFromTemplate() {
 	if item == nil || item.TemplateID <= 0 {
@@ -518,17 +535,7 @@ func (item *Item) SyncMetaFromTemplate() {
 			item.Durability = tpl.MaxDurability
 		}
 	}
-	computed := tpl.ComputeStats(item.Quality, 0)
-	item.Stats.PhysAtk = computed.PhysAtk
-	item.Stats.MagAtk = computed.MagAtk
-	item.Stats.PhysDef = computed.PhysDef
-	item.Stats.MagDef = computed.MagDef
-	item.Stats.MaxHP = computed.MaxHP
-	item.Stats.MaxMP = computed.MaxMP
-	item.Stats.Speed = int16(computed.Speed)
-	item.Stats.Hit = int16(computed.Hit)
-	item.Stats.Dodge = int16(computed.Dodge)
-	item.Stats.PhysCrit = int16(computed.Crit) * 100
+	item.applyComputedBaseStats(tpl, item.Quality)
 }
 
 // CanAppraise 判断当前物品是否允许执行资质鉴定（羽翼及非装备均不可鉴定）
@@ -1069,7 +1076,7 @@ type Player struct {
 	TitleID        int32           // 当前佩戴称号编号
 	TitleBonus     CombatStats     // 当前佩戴称号附带的属性加成
 	UnlockedTitles map[int32]int64 // 已解锁称号编号与获得时间戳
-	RealmBadge     int8            // 境界神徽：9「神」，10「帝」，13「天」
+	RealmBadge     int8            // 实力徽章等级（对应客户端 5961515.png 0「民」至 13「天」）
 	Reincarnation  int8            // 转生阶数
 
 	// 当前即时生存状态
@@ -1169,7 +1176,6 @@ func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, nam
 		UnlockedTitles: map[int32]int64{
 			1001: now.Unix(),
 		},
-		RealmBadge:   9,
 		Level:        1,
 		Exp:          0,
 		NextLevelExp: ExperienceRequiredForLevel(1),
@@ -1346,6 +1352,7 @@ func (p *Player) RecalculateStats() {
 		p.Build.EquipmentBonus = p.Equipment.GetBonusPoints()
 	}
 	p.TotalStats = p.computeTotalStatsLocked()
+	p.RealmBadge = StrengthBadgeFromPower(ComputePlayerPowerBreakdown(p).GrandTotal)
 
 	if p.HP > p.TotalStats.MaxHP || p.HP == 0 {
 		p.HP = p.TotalStats.MaxHP
@@ -1895,30 +1902,37 @@ func (p *Player) ValidateEquipRequirements(item *Item) error {
 	return nil
 }
 
-// EnhanceFirstEquippedItem 为玩家当前穿戴的首件装备进行强化升级
+// EnhanceFirstEquippedItem 装备追加与强化功能已关闭，统一拒绝强化并返回提示错误
 func (p *Player) EnhanceFirstEquippedItem() (*Item, error) {
-	item, ok := p.GetFirstEquippedItem()
-	if !ok || item == nil {
-		return nil, fmt.Errorf("身上尚未穿戴任何装备")
-	}
+	return nil, fmt.Errorf("装备追加与强化功能已关闭")
+}
 
-	item.SyncMetaFromTemplate()
-	item.EnhanceLevel++
-	if _, hasTpl := config.GetEquipmentTemplate(item.TemplateID); !hasTpl {
-		if item.Slot == EquipSlotWeapon {
-			item.Stats.PhysAtk += 30
-			item.Stats.MagAtk += 30
-			item.Stats.Hit += 5
-		} else {
-			item.Stats.PhysDef += 25
-			item.Stats.MagDef += 25
-			item.Stats.MaxHP += 120
+// ClearAllEquipmentEnhancements 清理角色装备栏、随身背包、仓库与魔精槽中的历史强化等级并重算基础属性
+func (p *Player) ClearAllEquipmentEnhancements() bool {
+	if p == nil {
+		return false
+	}
+	changed := false
+	for _, inv := range []*Inventory{p.Equipment, p.Bag, p.Storage, p.EssenceSlot} {
+		if inv == nil {
+			continue
 		}
+		inv.mu.Lock()
+		for _, it := range inv.Slots {
+			if it == nil || it.EnhanceLevel == 0 {
+				continue
+			}
+			it.EnhanceLevel = 0
+			it.SyncMetaFromTemplate()
+			if tpl, hasTpl := config.GetEquipmentTemplate(it.TemplateID); hasTpl && tpl != nil {
+				it.applyComputedBaseStats(tpl, it.Quality)
+			}
+			it.CalculateScore()
+			changed = true
+		}
+		inv.mu.Unlock()
 	}
-	item.CalculateScore()
-
-	p.RecalculateStats()
-	return item, nil
+	return changed
 }
 
 // UpgradeItemQuality 提升随身背包中指定实例装备的品质阶位（凡品 -> 良品 -> 上品 -> 精品 -> 仙品）
@@ -1949,60 +1963,16 @@ func (p *Player) UpgradeItemQuality(instanceID int64) (*Item, int8, int8, error)
 	newQuality := oldQuality + 1
 	item.Quality = newQuality
 	if tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID); hasTpl {
-		computed := tpl.ComputeStats(newQuality, 0)
-		item.Stats.PhysAtk = computed.PhysAtk
-		item.Stats.MagAtk = computed.MagAtk
-		item.Stats.PhysDef = computed.PhysDef
-		item.Stats.MagDef = computed.MagDef
-		item.Stats.MaxHP = computed.MaxHP
-		item.Stats.MaxMP = computed.MaxMP
-		item.Stats.Speed = int16(computed.Speed)
-		item.Stats.Hit = int16(computed.Hit)
-		item.Stats.Dodge = int16(computed.Dodge)
-		item.Stats.PhysCrit = int16(computed.Crit) * 100
+		item.applyComputedBaseStats(tpl, newQuality)
 	}
 	item.CalculateScore()
 	p.RecalculateStats()
 	return item, oldQuality, newQuality, nil
 }
 
-// UpgradeItemEnhance 强化提升随身背包中指定实例装备的升级星级（最高 +12）
+// UpgradeItemEnhance 装备追加与强化功能已关闭，统一拒绝强化并返回提示错误
 func (p *Player) UpgradeItemEnhance(instanceID int64) (*Item, int16, error) {
-	if p == nil {
-		return nil, 0, fmt.Errorf("角色未就绪")
-	}
-	if _, _, inEquip := p.FindEquippedItem(instanceID); inEquip {
-		return nil, 0, fmt.Errorf("仅限随身背包中的装备可进行提品或升级，请先卸下至背包")
-	}
-	item, _, ok := p.FindBagItem(instanceID)
-	if !ok || item == nil {
-		return nil, 0, fmt.Errorf("仅限随身背包中的装备可强化升级，未在背包中找到该装备")
-	}
-	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		return nil, 0, fmt.Errorf("该物品不是可强化的装备")
-	}
-
-	const maxEnhanceLevel int16 = 12
-	if item.EnhanceLevel >= maxEnhanceLevel {
-		return nil, item.EnhanceLevel, fmt.Errorf("【%s】已强化至满级 +%d", item.Name, maxEnhanceLevel)
-	}
-
-	item.SyncMetaFromTemplate()
-	item.EnhanceLevel++
-	if _, hasTpl := config.GetEquipmentTemplate(item.TemplateID); !hasTpl {
-		if item.Slot == EquipSlotWeapon {
-			item.Stats.PhysAtk += 30
-			item.Stats.MagAtk += 30
-			item.Stats.Hit += 5
-		} else {
-			item.Stats.PhysDef += 25
-			item.Stats.MagDef += 25
-			item.Stats.MaxHP += 120
-		}
-	}
-	item.CalculateScore()
-	p.RecalculateStats()
-	return item, item.EnhanceLevel, nil
+	return nil, 0, fmt.Errorf("装备追加与强化功能已关闭")
 }
 
 // UpgradeItemLevelTier 将随身背包中指定实例装备升级至下一穿戴等级段，升阶后穿戴受角色等级限制校验
@@ -2049,7 +2019,7 @@ func (p *Player) UpgradeItemLevelTier(instanceID int64) (*Item, string, int16, e
 	return item, oldName, item.RequiredLevel, nil
 }
 
-// AppraiseBagItem 为随身背包中的指定装备执行鉴定或重鉴，生成各属性资质词条
+// AppraiseBagItem 为随身背包中的未鉴定装备执行首次资质鉴定，生成各属性资质词条
 func (p *Player) AppraiseBagItem(instanceID int64) (*Item, []config.QualificationEntry, error) {
 	if p == nil {
 		return nil, nil, fmt.Errorf("角色未就绪")
@@ -2065,10 +2035,13 @@ func (p *Player) AppraiseBagItem(instanceID int64) (*Item, []config.Qualificatio
 		return nil, nil, fmt.Errorf("该物品不是可鉴定的装备")
 	}
 
-	item.SyncMetaFromTemplate()
 	if !item.CanAppraise() {
 		return nil, nil, fmt.Errorf("羽翼类装备无法鉴定")
 	}
+	if item.IsIdentified {
+		return nil, nil, fmt.Errorf("【%s】已经鉴定过，无法重复鉴定", item.Name)
+	}
+	item.SyncMetaFromTemplate()
 	if item.Quality < config.QualityCommon {
 		item.Quality = config.QualityCommon
 	}
@@ -2615,6 +2588,9 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 	if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
 		return item.TemplateID, config.FormatGemDetailDescription(gemTpl, item.Count)
 	}
+	if potionSpec, ok := config.GetPotionSpec(item.TemplateID); ok && item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		return item.TemplateID, config.FormatPotionDetailDescription(potionSpec, item.Count)
+	}
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
 		return item.TemplateID, formatItemFallbackForViewer(item, viewerSect)
 	}
@@ -3140,7 +3116,7 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 			freeRoom += int64(defaultMaxStack)
 			continue
 		}
-		if it.TemplateID != prototypeID || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone {
+		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || config.NormalizeGemTemplateID(it.TemplateID) != prototypeID {
 			continue
 		}
 		maxStack := it.MaxStack
@@ -3162,9 +3138,14 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 		if remain <= 0 {
 			break
 		}
+		it.TemplateID = prototypeID
+		if config.IsGemTemplateID(prototypeID) {
+			it.Type = ItemTypeGeneral
+		}
 		maxStack := it.MaxStack
 		if maxStack <= 0 {
 			maxStack = defaultMaxStack
+			it.MaxStack = maxStack
 		}
 		add := maxStack - it.Count
 		if add > remain {
@@ -3195,7 +3176,10 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 			Count:      stackCnt,
 			MaxStack:   defaultMaxStack,
 		}
-		if prototypeID == 1000001 || strings.Contains(name, "金创药") {
+		if spec, ok := config.GetPotionSpec(prototypeID); ok && spec != nil {
+			item.Stats.MaxHP = spec.RestoreHP
+			item.Stats.MaxMP = spec.RestoreMP
+		} else if prototypeID == 1000001 || strings.Contains(name, "金创药") {
 			item.Stats.MaxHP = 300
 		} else if prototypeID == 1000002 || strings.Contains(name, "回气丹") {
 			item.Stats.MaxMP = 150
@@ -3209,22 +3193,50 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 	return nil
 }
 
-// ConsumeBagConsumable 在随身背包中按流水号或模板编号检索并消耗一件非装备消耗品
-func (p *Player) ConsumeBagConsumable(id int64) (*Item, bool) {
+// resolveConsumableRestore 解析消耗品单次使用可恢复的气血与法力数值
+func resolveConsumableRestore(item *Item) (hpGain, mpGain int32) {
+	if item == nil {
+		return 0, 0
+	}
+	hpGain = item.Stats.MaxHP
+	mpGain = item.Stats.MaxMP
+	if hpGain <= 0 && mpGain <= 0 {
+		if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
+			hpGain = spec.RestoreHP
+			mpGain = spec.RestoreMP
+		}
+	}
+	if hpGain <= 0 && strings.Contains(item.Name, "金创药") {
+		hpGain = 300
+	}
+	if mpGain <= 0 && strings.Contains(item.Name, "回气丹") {
+		mpGain = 150
+	}
+	return hpGain, mpGain
+}
+
+// ConsumeBagConsumableWithSync 在随身背包中按流水号或模板编号消耗一件非装备消耗品，并返回剩余数量与客户端网格槽位索引
+func (p *Player) ConsumeBagConsumableWithSync(id int64) (*Item, int16, int16, bool) {
 	if p == nil || p.Bag == nil || id <= 0 {
-		return nil, false
+		return nil, 0, 0, false
 	}
 
 	p.Bag.mu.Lock()
 	defer p.Bag.mu.Unlock()
 
-	consumeAt := func(slot int16, it *Item) (*Item, bool) {
+	consumeAt := func(slot int16, it *Item) (*Item, int16, int16, bool) {
+		remaining := int16(0)
 		if it.Count > 1 {
 			it.Count--
+			remaining = int16(it.Count)
 		} else {
 			delete(p.Bag.Slots, slot)
 		}
-		return it, true
+		gridSlot := slot - 1
+		if gridSlot < 0 {
+			gridSlot = 0
+		}
+		return it, remaining, gridSlot, true
 	}
 
 	for slot, it := range p.Bag.Slots {
@@ -3243,7 +3255,82 @@ func (p *Player) ConsumeBagConsumable(id int64) (*Item, bool) {
 			return consumeAt(slot, it)
 		}
 	}
-	return nil, false
+	return nil, 0, 0, false
+}
+
+// ConsumeBagConsumable 在随身背包中按流水号或模板编号检索并消耗一件非装备消耗品
+func (p *Player) ConsumeBagConsumable(id int64) (*Item, bool) {
+	it, _, _, ok := p.ConsumeBagConsumableWithSync(id)
+	return it, ok
+}
+
+// UseBagConsumable 在非战斗状态下使用随身背包中的药品恢复气血或法力
+func (p *Player) UseBagConsumable(instanceID int64) (*Item, int32, int32, int16, int16, error) {
+	if p == nil || p.Bag == nil || instanceID <= 0 {
+		return nil, 0, 0, 0, 0, fmt.Errorf("未找到要使用的物品")
+	}
+
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	var (
+		targetSlot int16
+		targetItem *Item
+	)
+	for slot, it := range p.Bag.Slots {
+		if it == nil || it.Type != ItemTypeConsumable || it.Slot != EquipSlotNone {
+			continue
+		}
+		if it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID) {
+			targetSlot = slot
+			targetItem = it
+			break
+		}
+	}
+	if targetItem == nil {
+		return nil, 0, 0, 0, 0, fmt.Errorf("该物品无法直接使用")
+	}
+
+	hpGain, mpGain := resolveConsumableRestore(targetItem)
+	if hpGain <= 0 && mpGain <= 0 {
+		return nil, 0, 0, 0, 0, fmt.Errorf("【%s】无法直接使用", targetItem.Name)
+	}
+
+	maxHP := p.TotalStats.MaxHP
+	maxMP := p.TotalStats.MaxMP
+	hpRestored := int32(0)
+	mpRestored := int32(0)
+	if hpGain > 0 && maxHP > p.HP {
+		hpRestored = hpGain
+		if p.HP+hpRestored > maxHP {
+			hpRestored = maxHP - p.HP
+		}
+	}
+	if mpGain > 0 && maxMP > p.MP {
+		mpRestored = mpGain
+		if p.MP+mpRestored > maxMP {
+			mpRestored = maxMP - p.MP
+		}
+	}
+	if hpRestored <= 0 && mpRestored <= 0 {
+		return nil, 0, 0, 0, 0, fmt.Errorf("当前气血和法力已满，无需使用【%s】", targetItem.Name)
+	}
+
+	p.HP += hpRestored
+	p.MP += mpRestored
+
+	remaining := int16(0)
+	if targetItem.Count > 1 {
+		targetItem.Count--
+		remaining = int16(targetItem.Count)
+	} else {
+		delete(p.Bag.Slots, targetSlot)
+	}
+	gridSlot := targetSlot - 1
+	if gridSlot < 0 {
+		gridSlot = 0
+	}
+	return targetItem, hpRestored, mpRestored, remaining, gridSlot, nil
 }
 
 func (p *Player) dailyClaimCountLocked(key string) int {
@@ -3342,30 +3429,9 @@ func (p *Player) GetFirstGear() (*npc.EquippedItemInfo, bool) {
 	}, true
 }
 
-// EnhanceGear 满足 npc.PlayerBridge 接口，执行神铸强化升级
+// EnhanceGear 满足 npc.PlayerBridge 接口；装备追加与强化功能已关闭，直接返回错误
 func (p *Player) EnhanceGear() (*npc.EquippedItemInfo, error) {
-	it, err := p.EnhanceFirstEquippedItem()
-	if err != nil {
-		return nil, err
-	}
-	stats := it.GetTotalStats()
-	return &npc.EquippedItemInfo{
-		InstanceID:   it.InstanceID,
-		TemplateID:   it.TemplateID,
-		Name:         it.Name,
-		Slot:         int8(it.Slot),
-		EnhanceLevel: it.EnhanceLevel,
-		Score:        it.Score,
-		Stats: npc.CombatStats{
-			MaxHP:   stats.MaxHP,
-			MaxMP:   stats.MaxMP,
-			PhysAtk: stats.PhysAtk,
-			PhysDef: stats.PhysDef,
-			MagAtk:  stats.MagAtk,
-			MagDef:  stats.MagDef,
-			Speed:   stats.Speed,
-		},
-	}, nil
+	return nil, fmt.Errorf("装备追加与强化功能已关闭")
 }
 
 // GetCombatPower 返回角色综合战斗力

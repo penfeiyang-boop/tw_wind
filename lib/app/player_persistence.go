@@ -208,6 +208,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 		p.Bag.mu.RUnlock()
 	}
 
+	p.ClearAllEquipmentEnhancements()
 	p.RecalculateStats()
 
 	return p, nil

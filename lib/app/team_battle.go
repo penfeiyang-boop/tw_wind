@@ -19,6 +19,7 @@ type teamSubmittedCommand struct {
 	skillName string
 	skillLvl  int16
 	itemHeal  int32
+	itemMana  int32
 	itemName  string
 	isAuto    bool
 }
@@ -35,6 +36,7 @@ type teamFighter struct {
 	position              int16
 	name                  string
 	sectID                int16
+	avatarID              int16
 	level                 int16
 	modelID               int32
 	hp                    int32
@@ -149,6 +151,7 @@ func newTeamFighterFromPlayer(sess *GameSession, p *Player, pos int16) *teamFigh
 		position:    pos,
 		name:        name,
 		sectID:      p.SectID,
+		avatarID:    ResolvePlayerAvatarID(p.SpriteID, p.RaceCode, p.Gender),
 		level:       int16(p.Level),
 		modelID:     modelID,
 		hp:          p.HP,
@@ -258,6 +261,9 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 		if normEnemies[i].HP <= 0 {
 			normEnemies[i].HP = normEnemies[i].MaxHP
 		}
+		if normEnemies[i].Level <= 0 {
+			normEnemies[i].Level = 1
+		}
 	}
 
 	tb := &TeamBattle{
@@ -312,7 +318,7 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 	var unitPackets []*protocol.Packet
 	for _, tf := range fighters {
 		unitPackets = append(unitPackets, newBattleCombatantPacket(
-			tf.charID, tf.modelID, tf.sectID, 1,
+			tf.charID, tf.modelID, tf.level, tf.avatarID, 1,
 			tf.hp, tf.maxHP, tf.mp, tf.maxMP,
 			tf.charID, tf.name, tf.sp, 1, tf.position,
 		))
@@ -322,7 +328,7 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 	}
 	for _, enemy := range normEnemies {
 		unitPackets = append(unitPackets, newBattleCombatantPacket(
-			enemy.ID, enemy.ModelID, enemy.Sect, 2,
+			enemy.ID, enemy.ModelID, enemy.Level, resolveBattleEnemyAvatarID(enemy.ModelID), 2,
 			enemy.HP, enemy.MaxHP, enemy.MP, enemy.MaxMP,
 			enemy.ID, enemy.Name, 0, 4, enemy.Position,
 		))
@@ -351,8 +357,8 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 		_ = tf.session.SendPacket(newBattleEnterTurnPacket(tf.charID, 1))
 	}
 
-	log.Printf("[Battle] 队伍战开启: 队长 %s (ID: %d, 共 %d 人) 对阵 %s (HP: %d/%d)",
-		p.Name, p.CharID, len(fighters), normEnemies[0].Name, normEnemies[0].HP, normEnemies[0].MaxHP)
+	log.Printf("[Battle] 队伍战开启: 队长 %s (ID: %d, 共 %d 人) 对阵 %s (Lv: %d, HP: %d/%d, Atk: %d)",
+		p.Name, p.CharID, len(fighters), normEnemies[0].Name, normEnemies[0].Level, normEnemies[0].HP, normEnemies[0].MaxHP, normEnemies[0].PhysAtk)
 	return true
 }
 
@@ -548,12 +554,10 @@ func (s *GameSession) buildTeamSubmittedCommandLocked(cmd BattleCommand) *teamSu
 		sub.skillLvl = skillLevel
 	case battleActionUseItem:
 		if cmd.SkillID > 0 {
-			if item, ok := s.player.ConsumeBagConsumable(int64(cmd.SkillID)); ok && item != nil {
+			if item, remaining, gridSlot, ok := s.player.ConsumeBagConsumableWithSync(int64(cmd.SkillID)); ok && item != nil {
+				s.syncConsumedBagItem(item, remaining, gridSlot)
 				sub.itemName = item.Name
-				sub.itemHeal = defaultBattleHealAmount
-				if item.Stats.MaxHP > 0 {
-					sub.itemHeal = item.Stats.MaxHP
-				}
+				sub.itemHeal, sub.itemMana = resolveBattleConsumableEffects(item)
 			}
 		}
 	}
@@ -939,21 +943,11 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]teamOutboundPacket, f *
 		if sub.itemName == "" {
 			return
 		}
-		heal := sub.itemHeal
-		if heal <= 0 {
-			heal = defaultBattleHealAmount
-		}
 		targetID := f.charID
-		if f.hp+heal > f.maxHP {
-			heal = f.maxHP - f.hp
-		}
-		if heal < 0 {
-			heal = 0
-		}
-		f.hp += heal
+		effects := applyConsumableRestoreEffects(targetID, &f.hp, f.maxHP, &f.mp, f.maxMP, sub.itemHeal, sub.itemMana)
 		tb.emitActionWithEffectsLocked(
 			out, f.charID, battleActionUseItem, 0, targetID, 0, sub.itemName,
-			healingBattleEffect(targetID, heal),
+			effects...,
 		)
 
 	case battleActionSkill:

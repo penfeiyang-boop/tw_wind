@@ -19,7 +19,7 @@ var ChanganNPCDefinitions = []Definition{
 		Category:        CategoryBattle,
 		Greeting:        "少侠筋骨奇特，可愿入我演武场领教几招？",
 		Stats: CombatStats{
-			Level:   5,
+			Level:   1,
 			HP:      600,
 			MaxHP:   600,
 			MP:      300,
@@ -184,7 +184,7 @@ var ChanganNPCDefinitions = []Definition{
 		Y:               42,
 		InteractionType: 3,
 		Category:        CategoryFunction,
-		Greeting:        "百炼精钢，始见锋芒！老夫可为你神铸升级身上的装备！",
+		Greeting:        "装备强化与追加功能已关闭，请前往【天工铸造师】进行升阶、提品、鉴定与镶嵌。",
 		Stats: CombatStats{
 			Level:   60,
 			HP:      6000,
@@ -198,10 +198,10 @@ var ChanganNPCDefinitions = []Definition{
 			Speed:   90,
 		},
 		Dialogue: &DialogueConfig{
-			Prompt: "连成大师：老夫浸淫铸剑神道百余载。少侠若有仙晶，老夫自会开炉为你强化淬炼本命装备！",
+			Prompt: "连成大师：装备强化与追加功能已关闭，老夫已封炉歇手。少侠请前往【天工铸造师】进行装备升阶、提品、鉴定与灵石镶嵌！",
 			DialogLines: []string{
-				"刀剑有灵，唯诚者方能御之。",
-				"淬火之法，讲究水火既济，差之一厘则神韵全无。",
+				"装备强化与追加功能已关闭。",
+				"若需升阶、提品、鉴定或镶嵌灵石，请前往长安城【天工铸造师】处办理。",
 			},
 		},
 	},
@@ -1883,4 +1883,47 @@ var ChanganNPCDefinitions = []Definition{
 			},
 		},
 	},
+	{
+		ID:              70063,
+		Name:            "药店老板",
+		Title:           "长安回春药铺",
+		ModelID:         430203,
+		MapID:           2,
+		X:               14,
+		Y:               48,
+		InteractionType: 1,
+		Category:        CategoryShop,
+		Greeting:        "客官请进！本店专售各种回血回蓝丹药，居家历练必备！",
+		Stats: CombatStats{
+			Level:   40,
+			HP:      3000,
+			MaxHP:   3000,
+			MP:      2000,
+			MaxMP:   2000,
+			PhysAtk: 160,
+			PhysDef: 220,
+			MagAtk:  200,
+			MagDef:  220,
+			Speed:   85,
+		},
+		Shop: buildPotionShopConfig(),
+	},
+}
+
+func buildPotionShopConfig() *ShopConfig {
+	goods := make([]ShopGoods, 0, len(config.PotionCatalog))
+	for _, spec := range config.PotionCatalog {
+		goods = append(goods, ShopGoods{
+			PrototypeID: spec.TemplateID,
+			Name:        spec.Name,
+			PriceSilver: spec.PriceSilver,
+			MaxBuyCount: 99,
+			Description: spec.Description,
+		})
+	}
+	return &ShopConfig{
+		ShopType:   "回春药铺",
+		StoreTitle: "长安回春药铺",
+		Goods:      goods,
+	}
 }

@@ -224,6 +224,12 @@ func TestEquipLevelAndSectRestrictions(t *testing.T) {
 	if _, err := player.AddBagItem(bagSword); err != nil {
 		t.Fatalf("放入背包装备失败: %v", err)
 	}
+	if _, _, err := player.UpgradeItemEnhance(bagSword.InstanceID); err == nil {
+		t.Fatalf("强化功能已关闭，背包内装备调用 UpgradeItemEnhance 也应当返回错误")
+	}
+	if bagSword.EnhanceLevel != 0 {
+		t.Fatalf("背包装备强化等级应保持为 0，实际: %d", bagSword.EnhanceLevel)
+	}
 	if _, _, newReqLvl, err := player.UpgradeItemLevelTier(bagSword.InstanceID); err != nil || newReqLvl != 20 {
 		t.Fatalf("背包中 10 级武器升阶失败: newReqLvl=%d err=%v", newReqLvl, err)
 	}
@@ -605,6 +611,38 @@ func TestChanganCraftMasterNPCAndSQLiteRoundTrip(t *testing.T) {
 		t.Fatalf("点击鉴定后同步包未携带已鉴定标记或等级字节被凹槽数覆盖")
 	}
 
+	// 对已鉴定装备再次点击“鉴定”，应被直接拦截且不扣除银两，原有资质保持不变
+	silverBeforeReAppraise := player.Wealth.SilverCoins
+	var qualsSnapshot []config.QualificationEntry
+	if it, _, ok := player.FindBagItem(bagSword.InstanceID); ok && it != nil {
+		qualsSnapshot = append(qualsSnapshot, it.Qualifications...)
+	}
+	reAppraisePkts := clickForgeBtn(app.ForgeBtnAppraise)
+	if player.Wealth.SilverCoins != silverBeforeReAppraise {
+		t.Fatalf("重复鉴定已鉴定装备不应扣除银两: before=%d after=%d", silverBeforeReAppraise, player.Wealth.SilverCoins)
+	}
+	var sawReAppraiseReject bool
+	for _, p := range reAppraisePkts {
+		if p.OpCode == protocol.OpSystemNotice {
+			if msg, _ := p.GetString(2); strings.Contains(msg, "已经鉴定过，无法重复鉴定") {
+				sawReAppraiseReject = true
+			}
+		}
+	}
+	if !sawReAppraiseReject {
+		t.Fatalf("重复鉴定已鉴定装备未下发拒绝提示")
+	}
+	if it, _, ok := player.FindBagItem(bagSword.InstanceID); ok && it != nil {
+		if len(it.Qualifications) != len(qualsSnapshot) {
+			t.Fatalf("重复鉴定被拒后资质条数发生改变")
+		}
+		for idx := range qualsSnapshot {
+			if it.Qualifications[idx] != qualsSnapshot[idx] {
+				t.Fatalf("重复鉴定被拒后资质内容发生改变: before=%+v after=%+v", qualsSnapshot, it.Qualifications)
+			}
+		}
+	}
+
 	// 验证最终留在背包中的装备数据
 	var forgedItem *app.Item
 	for _, it := range player.Bag.Slots {
@@ -818,5 +856,106 @@ func TestAppraisalQualificationProbabilitiesAndStats(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestPersistenceClearsLegacyEquipmentEnhancements 验证读档还原角色时自动清除历史装备强化等级并重算基础属性
+func TestPersistenceClearsLegacyEquipmentEnhancements(t *testing.T) {
+	c1, _ := net.Pipe()
+	defer c1.Close()
+
+	tempDB := filepath.Join(t.TempDir(), "legacy_enhance_clear.db")
+	store, err := storage.OpenSQLite(tempDB)
+	if err != nil {
+		t.Fatalf("初始化临时数据库失败: %v", err)
+	}
+	defer store.Close()
+
+	acc, err := store.CreateAccount("legacy_enhance_tester", "pass123")
+	if err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
+
+	player := app.NewPlayer(c1, acc.AccountID, 0, 73001, "清强测试号", 41, 1, 1001)
+	player.Level = 30
+	player.MapID = tw_map.ChanganMapID
+
+	equipSword, err := app.NewEquipmentItemFromTemplate(1602050030, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("创建测试武器失败: %v", err)
+	}
+	equipTpl, _ := config.GetEquipmentTemplate(1602050030)
+	equipSword.EnhanceLevel = 5
+	equipSword.Stats.PhysAtk = equipTpl.ComputeStats(config.QualityImmortal, 5).PhysAtk
+	equipSword.CalculateScore()
+	player.EquipItem(equipSword)
+
+	bagSword, err := app.NewEquipmentItemFromTemplate(1601050030, config.QualityGood)
+	if err != nil {
+		t.Fatalf("创建背包测试武器失败: %v", err)
+	}
+	bagTpl, _ := config.GetEquipmentTemplate(1601050030)
+	bagSword.EnhanceLevel = 3
+	bagSword.Stats.PhysAtk = bagTpl.ComputeStats(config.QualityGood, 3).PhysAtk
+	bagSword.CalculateScore()
+	if _, err := player.AddBagItem(bagSword); err != nil {
+		t.Fatalf("放入背包测试武器失败: %v", err)
+	}
+
+	storageSword, err := app.NewEquipmentItemFromTemplate(1601050030, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("创建仓库测试武器失败: %v", err)
+	}
+	storageSword.EnhanceLevel = 2
+	storageSword.Stats.PhysAtk = bagTpl.ComputeStats(config.QualityCommon, 2).PhysAtk
+	storageSword.CalculateScore()
+	player.Storage.Slots[1] = storageSword
+
+	initRec, err := player.ToRecord()
+	if err != nil {
+		t.Fatalf("序列化含历史强化数据的角色记录失败: %v", err)
+	}
+	createdRec, err := store.CreateCharacter(acc.AccountID, 0, initRec)
+	if err != nil {
+		t.Fatalf("写入测试角色记录失败: %v", err)
+	}
+	loadedRec, err := store.GetCharacter(createdRec.CharID)
+	if err != nil || loadedRec == nil {
+		t.Fatalf("读取角色记录失败: %v", err)
+	}
+
+	reloaded, err := app.NewPlayerFromRecord(loadedRec)
+	if err != nil {
+		t.Fatalf("读档还原角色失败: %v", err)
+	}
+
+	restoredEquip, _, foundEquip := reloaded.FindEquippedItem(equipSword.InstanceID)
+	if !foundEquip || restoredEquip == nil {
+		t.Fatalf("还原后的已穿戴武器丢失")
+	}
+	baseEquipStats := equipTpl.ComputeStats(config.QualityImmortal, 0)
+	if restoredEquip.EnhanceLevel != 0 || restoredEquip.Stats.PhysAtk != baseEquipStats.PhysAtk {
+		t.Fatalf("已穿戴武器历史强化未清除: enhance=%d atk=%d wantAtk=%d",
+			restoredEquip.EnhanceLevel, restoredEquip.Stats.PhysAtk, baseEquipStats.PhysAtk)
+	}
+
+	restoredBag, _, foundBag := reloaded.FindBagItem(bagSword.InstanceID)
+	if !foundBag || restoredBag == nil {
+		t.Fatalf("还原后的背包武器丢失")
+	}
+	baseBagStats := bagTpl.ComputeStats(config.QualityGood, 0)
+	if restoredBag.EnhanceLevel != 0 || restoredBag.Stats.PhysAtk != baseBagStats.PhysAtk {
+		t.Fatalf("背包武器历史强化未清除: enhance=%d atk=%d wantAtk=%d",
+			restoredBag.EnhanceLevel, restoredBag.Stats.PhysAtk, baseBagStats.PhysAtk)
+	}
+
+	restoredStorage := reloaded.Storage.Slots[1]
+	if restoredStorage == nil || restoredStorage.InstanceID != storageSword.InstanceID {
+		t.Fatalf("还原后的仓库武器丢失")
+	}
+	baseStorageStats := bagTpl.ComputeStats(config.QualityCommon, 0)
+	if restoredStorage.EnhanceLevel != 0 || restoredStorage.Stats.PhysAtk != baseStorageStats.PhysAtk {
+		t.Fatalf("仓库武器历史强化未清除: enhance=%d atk=%d wantAtk=%d",
+			restoredStorage.EnhanceLevel, restoredStorage.Stats.PhysAtk, baseStorageStats.PhysAtk)
 	}
 }

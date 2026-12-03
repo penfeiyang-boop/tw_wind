@@ -115,10 +115,11 @@ func TestGemCatalogIconIDAndShopPurchase(t *testing.T) {
 	}
 	syncCount, _ := syncedGemPkt.GetInteger(3)
 	syncProto, _ := syncedGemPkt.GetInteger(10)
+	syncMonopoly, _ := syncedGemPkt.GetInteger(12)
 	syncSockets, _ := syncedGemPkt.GetInteger(14)
-	syncFlags, _ := syncedGemPkt.GetInteger(16)
-	if syncCount != 2 || syncProto != int64(config.GemSpeedLevel5ID) || syncSockets != 0 || syncFlags != 0x80 {
-		t.Fatalf("灵石背包同步包字段异常: count=%d proto=%d sockets=%d flags=%d", syncCount, syncProto, syncSockets, syncFlags)
+	syncReqPro, _ := syncedGemPkt.GetInteger(16)
+	if syncCount != 2 || syncProto != int64(config.GemSpeedLevel5ID) || syncMonopoly != 0x80 || syncSockets != 0 || syncReqPro != 0 {
+		t.Fatalf("灵石背包同步包字段异常: count=%d proto=%d ucMonopoly=%d sockets=%d reqPro=%d", syncCount, syncProto, syncMonopoly, syncSockets, syncReqPro)
 	}
 
 	// 验证 NPC 70026（仙晶商店）同样可购买全部 4 种五等灵石
@@ -153,9 +154,9 @@ func TestGemCatalogIconIDAndShopPurchase(t *testing.T) {
 			if pID, _ := p.GetInteger(10); int32(pID) == 1600090030 {
 				mallEquipSyncs++
 				instID, _ := p.GetInteger(1)
-				flags, _ := p.GetInteger(16)
-				if flags != 0 {
-					t.Fatalf("装备物品扩展标记应为 0，实际: %d", flags)
+				ucMonopoly, _ := p.GetInteger(12)
+				if ucMonopoly != 0 {
+					t.Fatalf("装备物品 ucMonopoly 标记应为 0，实际: %d", ucMonopoly)
 				}
 				mallInstIDs[instID] = true
 			}
@@ -805,5 +806,102 @@ func TestNativeInventoryInlayAndExtractFlow(t *testing.T) {
 	}
 	if !foundMigrated {
 		t.Fatalf("装备已镶嵌旧版灵石编号未自动迁移: %+v", reloadedWeapon)
+	}
+}
+
+// TestVIPShopRepeatedGemPurchaseStackSyncAndDetail 验证仙晶商城重复购买同种灵石时堆叠数量、1008 ucMonopoly(0x80) 同步与详情数量展示
+func TestVIPShopRepeatedGemPurchaseStackSyncAndDetail(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	player := app.NewPlayer(c1, 8820, 0, 88201, "购石仙客", 41, 1, 100411)
+	player.MapID = tw_map.ChanganMapID
+	player.Wealth.ImmortalCrystals = 1000
+
+	sess := app.NewGameSession(c1)
+	sess.SetPlayerForTest(player)
+	sess.SetStageForTest(app.StageInWorld)
+
+	buyMallGem := func(qty int32) []*protocol.Packet {
+		req := protocol.NewPacket(protocol.OpMallPacket)
+		req.AddByte(3)
+		req.AddByte(1)
+		req.AddInt(config.GemPhysAtkLevel5ID)
+		req.AddInt(qty)
+		req.AddByte(0)
+		go sess.Dispatch(req)
+		return drainSocketTestPackets(c2, 220*time.Millisecond)
+	}
+
+	pkts1 := buyMallGem(1)
+	gem1, slot1, ok1 := player.FindBagItem(int64(config.GemPhysAtkLevel5ID))
+	if !ok1 || gem1 == nil || gem1.Count != 1 {
+		t.Fatalf("首次购买五等攻击石后背包状态异常: ok=%v item=%+v", ok1, gem1)
+	}
+	firstInstID := gem1.InstanceID
+
+	var sync1 *protocol.Packet
+	for _, p := range pkts1 {
+		if p.OpCode == protocol.OpInventorySync {
+			if pid, _ := p.GetInteger(10); int32(pid) == config.GemPhysAtkLevel5ID {
+				sync1 = p
+			}
+		}
+	}
+	if sync1 == nil {
+		t.Fatalf("首次购买五等攻击石未下发 1008 同步包")
+	}
+	if sub, _ := sync1.GetInteger(0); sub != 1 {
+		t.Fatalf("首次购买 1008 子命令应为 1，实际: %d", sub)
+	}
+	if cnt, _ := sync1.GetInteger(3); cnt != 1 {
+		t.Fatalf("首次购买 1008 数量应为 1，实际: %d", cnt)
+	}
+	if mono, _ := sync1.GetInteger(12); mono != 0x80 {
+		t.Fatalf("首次购买 1008 ucMonopoly 应为 0x80，实际: %d", mono)
+	}
+	if reqPro, _ := sync1.GetInteger(16); reqPro != 0 {
+		t.Fatalf("首次购买 1008 reqPro 应为 0，实际: %d", reqPro)
+	}
+
+	pkts2 := buyMallGem(2)
+	gem2, slot2, ok2 := player.FindBagItem(int64(config.GemPhysAtkLevel5ID))
+	if !ok2 || gem2 == nil || slot2 != slot1 || gem2.InstanceID != firstInstID || gem2.Count != 3 {
+		t.Fatalf("重复购买五等攻击石未原格叠堆: slot=(%d vs %d) id=(%d vs %d) count=%d", slot2, slot1, gem2.InstanceID, firstInstID, gem2.Count)
+	}
+
+	var sync2 *protocol.Packet
+	for _, p := range pkts2 {
+		if p.OpCode == protocol.OpInventorySync {
+			if pid, _ := p.GetInteger(10); int32(pid) == config.GemPhysAtkLevel5ID {
+				sync2 = p
+			}
+		}
+	}
+	if sync2 == nil {
+		t.Fatalf("重复购买五等攻击石未下发 1008 更新包")
+	}
+	if sid, _ := sync2.GetInteger(1); sid != firstInstID {
+		t.Fatalf("重复购买 1008 实例 ID 应保持不变以原位刷新数量: got=%d want=%d", sid, firstInstID)
+	}
+	if cnt, _ := sync2.GetInteger(3); cnt != 3 {
+		t.Fatalf("重复购买 1008 堆叠数量应更新为 3，实际: %d", cnt)
+	}
+	if mono, _ := sync2.GetInteger(12); mono != 0x80 {
+		t.Fatalf("重复购买 1008 ucMonopoly 应保持 0x80，实际: %d", mono)
+	}
+	if reqPro, _ := sync2.GetInteger(16); reqPro != 0 {
+		t.Fatalf("重复购买 1008 reqPro 应为 0，实际: %d", reqPro)
+	}
+
+	detailReq := protocol.NewPacket(protocol.OpItemDetail)
+	detailReq.AddByte(0)
+	detailReq.AddInt(int32(firstInstID))
+	go sess.Dispatch(detailReq)
+	detailResp := readSocketTestFrame(t, c2, time.Second)
+	detailDesc, _ := detailResp.GetString(2)
+	if !strings.Contains(detailDesc, "数量：") || !strings.Contains(detailDesc, "3") {
+		t.Fatalf("灵石背包详情未展示叠加数量 3: desc=%s", detailDesc)
 	}
 }

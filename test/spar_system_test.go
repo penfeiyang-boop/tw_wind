@@ -1078,3 +1078,224 @@ func TestPvPSparAutoBattleContinuousRounds(t *testing.T) {
 		return pkt.OpCode == protocol.OpBattleControl && sub == 2 && rnd == 2
 	})
 }
+
+// TestCharacterPowerGrandTotalAndDynamicRealmBadgeSync 验证人物属性面板实力(下标 14)为 GrandTotal、实力徽章随战力动态通过 1017 属性 39 同步自身与同图玩家
+func TestCharacterPowerGrandTotalAndDynamicRealmBadgeSync(t *testing.T) {
+	app.ResetMultiplayerStateForTest()
+	defer app.ResetMultiplayerStateForTest()
+
+	p1 := newSparTestSession(t, 9101, 6101, "战力尊者", 41, app.SectShushan, app.RaceHuman)
+	defer p1.close()
+	p2 := newSparTestSession(t, 9102, 6102, "同图观礼", 54, app.SectKunlun, app.RaceFeather)
+	defer p2.close()
+
+	p1.session.SyncSceneForTest()
+	p2.session.SyncSceneForTest()
+	_, p1Idx := p1.waitMatch(t, 0, "等待同图玩家 2 入场", func(pkt *protocol.Packet) bool {
+		return pkt.OpCode == protocol.OpOtherPlayerAppearance
+	})
+	_, p2Idx := p2.waitMatch(t, 0, "等待同图玩家 1 入场", func(pkt *protocol.Packet) bool {
+		return pkt.OpCode == protocol.OpOtherPlayerAppearance
+	})
+
+	// 调整等级、修炼、羽翼与高品多孔神剑使 GrandTotal 跨越 1000 阈值（1006 -> 「帝」10），并与 PhysAtk 明显区分
+	p1.player.Level = 120
+	p1.player.Cultivations.AttackLevel = 100
+	p1.player.Cultivations.DefenseLevel = 100
+	p1.player.Cultivations.MagDefLevel = 100
+	p1.player.Cultivations.SealResLevel = 100
+	p1.player.Wing = &app.Wing{Level: 475}
+	p1.player.EquipItem(&app.Item{
+		InstanceID:    77001,
+		TemplateID:    1600090030,
+		Name:          "神霄长剑",
+		Type:          app.ItemTypeEquip,
+		Slot:          app.EquipSlotWeapon,
+		Quality:       config.QualityImmortal,
+		SocketCount:   6,
+		IsIdentified:  true,
+		Durability:    200,
+		MaxDurability: 200,
+		Stats: app.CombatStats{
+			PhysAtk: 800,
+			MagAtk:  400,
+			Speed:   50,
+		},
+	})
+	p1.player.RecalculateStats()
+	wantPower := int32(app.ComputePlayerPowerBreakdown(p1.player).GrandTotal)
+	wantBadge := app.StrengthBadgeFromPower(int(wantPower))
+	if wantPower != 1006 || wantBadge != 10 {
+		t.Fatalf("测试前战力或徽章与预期不符: power=%d badge=%d (want 1006 / 10)", wantPower, wantBadge)
+	}
+	if wantPower == p1.player.TotalStats.PhysAtk {
+		t.Fatalf("测试前需保证 GrandTotal(%d) 与 PhysAtk(%d) 不同以区分字段来源", wantPower, p1.player.TotalStats.PhysAtk)
+	}
+	if p1.player.RealmBadge != wantBadge {
+		t.Fatalf("RecalculateStats 未按 GrandTotal 更新 RealmBadge: got=%d want=%d (power=%d)", p1.player.RealmBadge, wantBadge, wantPower)
+	}
+
+	// 请求人物属性面板 1006/1，校验下标 14 为 GrandTotal 且同步 1017 属性 39 给自身与同图玩家
+	p1.session.Dispatch(protocol.NewPacket(protocol.OpPlayerBaseData).AddByte(1))
+
+	baseResp, nextP1 := p1.waitMatch(t, p1Idx, "1006/1 属性面板实力", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpPlayerBaseData {
+			return false
+		}
+		sub, _ := pkt.GetByte(0)
+		return sub == 1
+	})
+	gotPower, okPow := baseResp.GetInt(14)
+	if !okPow || gotPower != wantPower {
+		t.Fatalf("1006/1 下标 14 实力应为 GrandTotal(%d)，实际 got=%d (ok=%v)", wantPower, gotPower, okPow)
+	}
+
+	selfBadgePkt, nextP1 := p1.waitMatch(t, p1Idx, "自身 1017 属性 39 同步", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpPlayerWealth || len(pkt.Elements) < 5 {
+			return false
+		}
+		uid, _ := pkt.GetInt(1)
+		cnt, _ := pkt.GetInt(2)
+		for i := 0; i < int(cnt); i++ {
+			k, _ := pkt.GetInt(3 + i*2)
+			if uid == p1.player.CharID && k == 39 {
+				return true
+			}
+		}
+		return false
+	})
+	if val, _ := selfBadgePkt.GetInt(4); val != int32(wantBadge) {
+		t.Fatalf("自身 1017 属性 39 徽章值异常: got=%d want=%d", val, wantBadge)
+	}
+
+	peerBadgePkt, nextP2 := p2.waitMatch(t, p2Idx, "同图玩家收到 1017 属性 39 广播", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpPlayerWealth || len(pkt.Elements) < 5 {
+			return false
+		}
+		uid, _ := pkt.GetInt(1)
+		k, _ := pkt.GetInt(3)
+		return uid == p1.player.CharID && k == 39
+	})
+	if val, _ := peerBadgePkt.GetInt(4); val != int32(wantBadge) {
+		t.Fatalf("同图玩家收到的 1017 属性 39 徽章值异常: got=%d want=%d", val, wantBadge)
+	}
+
+	// 卸下神剑后战力跌落并调用 SyncVitals，验证 1017 携带新属性 39 且再次广播给同图玩家
+	if _, err := p1.player.UnequipItemToBag(app.EquipSlotWeapon, 77001); err != nil {
+		t.Fatalf("卸下神剑失败: %v", err)
+	}
+	lowerBadge := p1.player.RealmBadge
+	if lowerBadge == wantBadge {
+		t.Fatalf("卸下高战力神剑后徽章应回落: before=%d after=%d", wantBadge, lowerBadge)
+	}
+	p1.session.SyncVitals()
+
+	vitalsPkt, _ := p1.waitMatch(t, nextP1, "SyncVitals 携带属性 39", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpPlayerWealth || len(pkt.Elements) < 15 {
+			return false
+		}
+		k0, _ := pkt.GetInt(3)
+		return k0 == 10
+	})
+	vitalsPairs := make(map[int32]int32)
+	vCnt, _ := vitalsPkt.GetInt(2)
+	for i := 0; i < int(vCnt); i++ {
+		k, _ := vitalsPkt.GetInt(3 + i*2)
+		v, _ := vitalsPkt.GetInt(4 + i*2)
+		vitalsPairs[k] = v
+	}
+	if vitalsPairs[39] != int32(lowerBadge) {
+		t.Fatalf("SyncVitals 1017 未携带更新后属性 39: got=%d want=%d pairs=%v", vitalsPairs[39], lowerBadge, vitalsPairs)
+	}
+
+	peerDropPkt, _ := p2.waitMatch(t, nextP2, "同图玩家收到卸装后 1017 属性 39 广播", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpPlayerWealth || len(pkt.Elements) < 5 {
+			return false
+		}
+		uid, _ := pkt.GetInt(1)
+		k, _ := pkt.GetInt(3)
+		return uid == p1.player.CharID && k == 39
+	})
+	if val, _ := peerDropPkt.GetInt(4); val != int32(lowerBadge) {
+		t.Fatalf("同图玩家收到的卸装后 1017 属性 39 异常: got=%d want=%d", val, lowerBadge)
+	}
+}
+
+// TestLoginClearsHistoricalEquipmentEnhancements 验证登录选角进图流程在持久化旧强化数据时会自动清零并写回数据库
+func TestLoginClearsHistoricalEquipmentEnhancements(t *testing.T) {
+	app.ResetMultiplayerStateForTest()
+	defer app.ResetMultiplayerStateForTest()
+
+	store, cleanup := setupTestGameEnvironment(t)
+	defer cleanup()
+
+	listener, addr := startTestTCPServer(t)
+	defer listener.Close()
+
+	acc, err := user.DefaultAccounts.AuthenticateOrRegister("legacy_enh_user", "Pass12345")
+	if err != nil {
+		t.Fatalf("注册测试账号失败: %v", err)
+	}
+	ticket, err := user.DefaultAccounts.IssueTicket(acc.AccountID, acc.Username)
+	if err != nil {
+		t.Fatalf("签发登录门票失败: %v", err)
+	}
+
+	legacyPlayer := app.NewPlayer(nil, acc.AccountID, 0, 0, "洗尽铅华", 41, 1, 100411)
+	sword, err := app.NewEquipmentItemFromTemplate(1600090030, config.QualityCommon)
+	if err != nil {
+		t.Fatalf("生成测试桃木剑失败: %v", err)
+	}
+	sword.EnhanceLevel = 6
+	legacyPlayer.EquipItem(sword)
+	rec, err := legacyPlayer.ToRecord()
+	if err != nil {
+		t.Fatalf("序列化历史强化存档失败: %v", err)
+	}
+	created, err := store.CreateCharacter(acc.AccountID, 0, rec)
+	if err != nil {
+		t.Fatalf("写入历史强化角色失败: %v", err)
+	}
+	if !strings.Contains(string(created.Data), `"EnhanceLevel":6`) {
+		t.Fatalf("前置条件异常：写入数据库的角色存档应含历史强化字段: %s", string(created.Data))
+	}
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("连接测试服务器失败: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte{0x00, 0x01}); err != nil {
+		t.Fatalf("握手失败: %v", err)
+	}
+	if err := protocol.WriteFrame(conn, protocol.NewPacket(protocol.OpLoginGateway).AddInt(int32(acc.AccountID)).AddInt(ticket)); err != nil {
+		t.Fatalf("发送门票失败: %v", err)
+	}
+	q := startPacketCapture(conn)
+	q.waitForOpCode(t, protocol.OpCharacterList)
+
+	if err := protocol.WriteFrame(conn, protocol.NewPacket(protocol.OpSelectCharacter).AddInt(created.CharID)); err != nil {
+		t.Fatalf("发送选角登录失败: %v", err)
+	}
+	q.waitUntil(t, func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpMovement {
+			return false
+		}
+		id, _ := pkt.GetInt(0)
+		return id == created.CharID
+	})
+
+	saved, err := store.GetCharacter(created.CharID)
+	if err != nil {
+		t.Fatalf("读取登录后持久化存档失败: %v", err)
+	}
+	reloaded, err := app.NewPlayerFromRecord(saved)
+	if err != nil {
+		t.Fatalf("还原登录后角色失败: %v", err)
+	}
+	eq := reloaded.Equipment.Slots[int16(app.EquipSlotWeapon)]
+	if eq == nil || eq.EnhanceLevel != 0 {
+		t.Fatalf("登录后历史武器强化未清零: eq=%+v", eq)
+	}
+}

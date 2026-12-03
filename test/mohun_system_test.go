@@ -22,10 +22,15 @@ func TestMohunIconsStatsAndRules(t *testing.T) {
 		"蚩尤之魂", "轩辕之魂", "伏羲之魂", "女娲之魂", "神农之魂",
 		"夸父之魂", "刑天之魂", "玄女之魂", "帝俊之魂", "后土之魂", "烛龙之魂",
 	}
+	expectedFrames := []int{1, 2, 0, 3, 4, 5, 6, 29, 8, 9, 7}
 	seenFrames := make(map[int]string)
 	for i, kind := range app.MohunKinds {
 		if kind.Name != expectedNames[i] {
 			t.Fatalf("第 %d 个魔魂名称不匹配: got=%q want=%q", i+1, kind.Name, expectedNames[i])
+		}
+		if kind.AtlasXX != 87 || kind.FrameFF != expectedFrames[i] {
+			t.Fatalf("第 %d 个魔魂(%s) 图标切片不匹配: got=(5%02d1616#%d) want=(5871616#%d)",
+				i+1, kind.Name, kind.AtlasXX, kind.FrameFF, expectedFrames[i])
 		}
 		frameKey := kind.AtlasXX*100 + kind.FrameFF
 		if prev, dup := seenFrames[frameKey]; dup {
@@ -562,6 +567,7 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 	if len(strings.Split(equipText, "_@")) != 6 {
 		t.Fatalf("魔魂已佩戴格子应为 6 格，实际: %q", equipText)
 	}
+	// 验证魔魂背包格子仍保留精粹叠堆数量角标
 	bagCells := strings.Split(bagText, "_@")
 	if len(bagCells) != 8 || !strings.Contains(bagCells[0], "@99@") || !strings.Contains(bagCells[1], "@31@") {
 		t.Fatalf("魔魂背包格子应为 8 格且前两格为碎片 99 与 31: %v", bagCells)
@@ -645,11 +651,30 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 		t.Fatalf("背包菜单佩戴魔魂失败: eq=%+v bag=%+v", ms.Equipped[0], ms.Bag)
 	}
 
-	// 验证背包弹出菜单 action=4（卖出）可正常转化为魔魂经验且不增加精粹
+	// 验证已佩戴与背包魔魂图标角标均已隐藏（badge=0），以及卖出上品魔魂正常转化为魔魂经验且不增加精粹
 	sellOrb := app.NewMohunOrb(4, config.QualityFine)
 	ms.Bag = append(ms.Bag, sellOrb)
 	go session.OpenMohunPanelOnTab(0)
-	_ = drainPackets(c2, 150*time.Millisecond)
+	panelReplies := drainPackets(c2, 150*time.Millisecond)
+	var refreshedEquipText, refreshedBagText string
+	for _, p := range panelReplies {
+		if p.OpCode == protocol.OpUITextInjector {
+			wid, _ := p.GetInteger(1)
+			txt, _ := p.GetString(3)
+			switch int32(wid) {
+			case app.MohunEquipTable:
+				refreshedEquipText = txt
+			case app.MohunBagTable:
+				refreshedBagText = txt
+			}
+		}
+	}
+	if !strings.Contains(refreshedEquipText, "@0@0@") {
+		t.Fatalf("已佩戴魔魂图标不应显示等级角标: %q", refreshedEquipText)
+	}
+	if !strings.Contains(refreshedBagText, "@0@0@") {
+		t.Fatalf("背包魔魂图标不应显示等级角标: %q", refreshedBagText)
+	}
 	fragsPreMenuSell := ms.Fragments
 	expPreMenuSell := ms.ExpPool
 	_ = dispatchTableAction(app.MohunBagTable, 1, sellOrb.InstanceID, 4)
@@ -660,16 +685,33 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 
 	// 查看已佩戴槽位 0 属性子页并在详情内点击卸下、再重新佩戴
 	detailReplies := dispatchTableAction(app.MohunEquipTable, 0, exOrb.InstanceID, 3)
-	var detailTitle string
+	var detailTitle, detailUI string
 	for _, p := range detailReplies {
 		if p.OpCode == protocol.OpUITextInjector {
 			if wid, _ := p.GetInteger(1); int32(wid) == app.MohunFormBase {
 				detailTitle, _ = p.GetString(3)
 			}
 		}
+		if p.OpCode == protocol.OpMapAssets && len(p.Elements) >= 3 {
+			if subCmd, _ := p.GetByte(0); subCmd == 44 {
+				if uiBytes, ok := p.GetBytes(2); ok {
+					detailUI = string(uiBytes)
+				}
+			}
+		}
 	}
 	if !strings.Contains(detailTitle, "魔魂属性") {
 		t.Fatalf("查看魔魂属性详情页未正常打开: %q", detailTitle)
+	}
+	for _, wantField := range []string{"魔魂名称：", "属性加成：", "升级所需经验：", "当前等级："} {
+		if !strings.Contains(detailUI, wantField) {
+			t.Fatalf("魔魂属性详情页缺少预期字段 %q", wantField)
+		}
+	}
+	for _, bannedField := range []string{"持有魔魂经验", "卖出可得", "当前状态", "（", "）"} {
+		if strings.Contains(detailUI, bannedField) {
+			t.Fatalf("魔魂属性详情页不应包含字段 %q", bannedField)
+		}
 	}
 
 	// 点击详情页“卸下魔魂”（BtnA）再点击“返回魔魂”

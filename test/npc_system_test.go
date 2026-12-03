@@ -540,26 +540,30 @@ func TestBuyEquipmentAndCombatPowerStacking(t *testing.T) {
 	}
 }
 
-// TestForgeMasterEnhanceEquipmentAndStatsScaling 验证连成大师强化升级装备属性与战力二次飞升
+// TestForgeMasterEnhanceEquipmentAndStatsScaling 验证连成大师强化与追加功能已关闭且不扣仙晶
 func TestForgeMasterEnhanceEquipmentAndStatsScaling(t *testing.T) {
 	c1, _ := net.Pipe()
 	defer c1.Close()
 
 	player := app.NewPlayer(c1, 2003, 0, 203, "神铸剑仙", 41, 1, 1001)
 	player.MapID = tw_map.ChanganMapID
-	player.X = 46
-	player.Y = 43
+	player.X = 54
+	player.Y = 42
 	player.Wealth.ImmortalCrystals = 1000
 
 	session := newMockSessionBridge(player)
 
-	// 无装备时点击连成大师（NPC 70013），提示请先挑选装备
+	// 无装备时点击连成大师（NPC 70013），提示强化与追加功能已关闭并引导前往天工铸造师
 	err := npc.DispatchClick(session, 70013, 1)
 	if err != nil {
 		t.Fatalf("点击连成大师失败: %v", err)
 	}
-	if len(session.packets) < 2 {
-		t.Fatalf("连成大师对话包下发缺失")
+	if len(session.packets) < 2 || session.packets[1].OpCode != protocol.OpNPCDialog {
+		t.Fatalf("连成大师对话包下发缺失: %+v", session.packets)
+	}
+	dialogPrompt, _ := session.packets[1].GetString(2)
+	if !strings.Contains(dialogPrompt, "已关闭") || !strings.Contains(dialogPrompt, "天工铸造师") {
+		t.Fatalf("连成大师对白未提示功能关闭或未引导至天工铸造师: %s", dialogPrompt)
 	}
 
 	// 为玩家装配一把基础入门武器
@@ -579,54 +583,70 @@ func TestForgeMasterEnhanceEquipmentAndStatsScaling(t *testing.T) {
 	preEnhanceAtk := player.TotalStats.PhysAtk
 	preEnhancePower := player.CalculateCombatPower()
 
-	// 再次点击连成大师，弹出消耗 50 仙晶强化升级确认弹窗
+	// 穿戴装备后再次点击连成大师，依然只显示已关闭对白并引导前往天工铸造师
 	session.packets = session.packets[:0]
 	err = npc.DispatchClick(session, 70013, 1)
 	if err != nil {
 		t.Fatalf("穿戴装备后点击连成大师失败: %v", err)
 	}
+	if len(session.packets) < 2 || session.packets[1].OpCode != protocol.OpNPCDialog {
+		t.Fatalf("穿戴装备后连成大师对白包缺失")
+	}
+	equippedPrompt, _ := session.packets[1].GetString(2)
+	if !strings.Contains(equippedPrompt, "已关闭") || !strings.Contains(equippedPrompt, "天工铸造师") {
+		t.Fatalf("穿戴装备后连成大师对白应保持关闭提示: %s", equippedPrompt)
+	}
 
-	// 确认进行神铸强化
+	// 确认交互时必须拒绝操作，不扣除仙晶也不提升强化等级
+	session.notices = session.notices[:0]
 	err = npc.DispatchConfirm(session, 70013)
 	if err != nil {
-		t.Fatalf("确认强化升级失败: %v", err)
+		t.Fatalf("连成大师确认拒绝流程返回异常错误: %v", err)
+	}
+	if player.Wealth.ImmortalCrystals != 1000 {
+		t.Errorf("连成大师关闭后不应扣除仙晶，期望 1000，实际: %d", player.Wealth.ImmortalCrystals)
 	}
 
-	// 校验仙晶扣减 50
-	if player.Wealth.ImmortalCrystals != 950 {
-		t.Errorf("神铸升级仙晶扣除异常，期望 950，实际: %d", player.Wealth.ImmortalCrystals)
-	}
-
-	// 校验武器强化等级升为 +1
 	gear, _ := player.GetFirstGear()
-	if gear.EnhanceLevel != 1 {
-		t.Fatalf("装备强化等级未升至 +1，实际: %d", gear.EnhanceLevel)
+	if gear.EnhanceLevel != 0 {
+		t.Fatalf("装备强化等级应保持 0，实际: %d", gear.EnhanceLevel)
+	}
+	if player.TotalStats.PhysAtk != preEnhanceAtk || player.CalculateCombatPower() != preEnhancePower {
+		t.Errorf("连成大师拒绝强化后攻击或战力不应变化: atk=%d/%d power=%d/%d",
+			player.TotalStats.PhysAtk, preEnhanceAtk, player.CalculateCombatPower(), preEnhancePower)
+	}
+	if len(session.notices) == 0 || !strings.Contains(session.notices[len(session.notices)-1], "已关闭") {
+		t.Errorf("连成大师确认拒绝后未下发功能已关闭提示: %+v", session.notices)
 	}
 
-	// 校验物理攻击与战力进一步飞升
-	postEnhanceAtk := player.TotalStats.PhysAtk
-	postEnhancePower := player.CalculateCombatPower()
-	if postEnhanceAtk <= preEnhanceAtk {
-		t.Errorf("强化升级后攻击力未提升: 强化前=%d, 强化后=%d", preEnhanceAtk, postEnhanceAtk)
+	// 直接调用 Player.EnhanceGear 也必须返回错误并保持装备未强化
+	if _, err := player.EnhanceGear(); err == nil {
+		t.Fatalf("EnhanceGear 应当返回关闭错误")
 	}
-	if postEnhancePower <= preEnhancePower {
-		t.Errorf("强化升级后角色总战斗力未飞升: 强化前=%d, 强化后=%d", preEnhancePower, postEnhancePower)
+	gearAfterDirect, _ := player.GetFirstGear()
+	if gearAfterDirect.EnhanceLevel != 0 {
+		t.Fatalf("EnhanceGear 被拒后装备强化等级仍应为 0，实际: %d", gearAfterDirect.EnhanceLevel)
 	}
 
-	// 再次进行二次强化升至 +2
-	err = npc.DispatchConfirm(session, 70013)
-	if err != nil {
-		t.Fatalf("二次强化升级失败: %v", err)
+	// 验证天工铸造师 (70038) 回退文案不再包含强化字样
+	player.X = 48
+	player.Y = 41
+	session.packets = session.packets[:0]
+	session.notices = session.notices[:0]
+	if err := npc.DispatchClick(session, 70038, 1); err != nil {
+		t.Fatalf("点击天工铸造师失败: %v", err)
 	}
-	if player.Wealth.ImmortalCrystals != 900 {
-		t.Errorf("二次强化仙晶扣除异常，期望 900，实际: %d", player.Wealth.ImmortalCrystals)
+	if len(session.packets) >= 2 && session.packets[1].OpCode == protocol.OpNPCDialog {
+		craftPrompt, _ := session.packets[1].GetString(2)
+		if strings.Contains(craftPrompt, "强化") {
+			t.Errorf("天工铸造师对白不应再包含强化字样: %s", craftPrompt)
+		}
 	}
-	gear2, _ := player.GetFirstGear()
-	if gear2.EnhanceLevel != 2 {
-		t.Fatalf("装备强化等级未升至 +2，实际: %d", gear2.EnhanceLevel)
+	if err := npc.DispatchConfirm(session, 70038); err != nil {
+		t.Fatalf("确认天工铸造师失败: %v", err)
 	}
-	if player.TotalStats.PhysAtk <= postEnhanceAtk || player.CalculateCombatPower() <= postEnhancePower {
-		t.Errorf("+2 强化属性未进一步递增")
+	if len(session.notices) > 0 && strings.Contains(session.notices[len(session.notices)-1], "强化") {
+		t.Errorf("天工铸造师确认提示不应再包含强化字样: %s", session.notices[len(session.notices)-1])
 	}
 }
 
@@ -701,7 +721,7 @@ func TestNPCPlazaPlacementAndDistance(t *testing.T) {
 		t.Fatalf("点击装备商人失败: %v", err)
 	}
 
-	// 验证连成大师 (70013) 位于 (54, 42) 且交互类型为 3（装备神铸升级交互）
+	// 验证连成大师 (70013) 位于 (54, 42) 且交互类型为 3
 	player.X = 54
 	player.Y = 42
 	forgeNPC, ok := npc.GetNPC(70013)

@@ -793,3 +793,329 @@ func TestBattleVitalsConsistencyAndHUDBarSync(t *testing.T) {
 	<-done
 }
 
+// TestTrialMonsterDynamicLevelScalingSolo 验证单人试炼怪物按玩家等级动态显示等级，并按每级血量 +30%、攻击 +5% 成长
+func TestTrialMonsterDynamicLevelScalingSolo(t *testing.T) {
+	app.ResetMultiplayerStateForTest()
+	t.Cleanup(func() {
+		app.ResetMultiplayerStateForTest()
+	})
+
+	trialNPC, ok := npc.GetNPC(70001)
+	if !ok || trialNPC == nil {
+		t.Fatalf("未找到试炼剑客 NPC 70001")
+	}
+	if trialNPC.Stats.Level != 1 || trialNPC.Stats.MaxHP != 600 || trialNPC.Stats.PhysAtk != 45 {
+		t.Fatalf("试炼剑客 1 级基准属性不符: level=%d maxHP=%d physAtk=%d",
+			trialNPC.Stats.Level, trialNPC.Stats.MaxHP, trialNPC.Stats.PhysAtk)
+	}
+
+	cases := []struct {
+		name        string
+		playerLevel int8
+		wantLevel   int8
+		wantMaxHP   int32
+		wantPhysAtk int32
+		checkAttack bool
+	}{
+		{name: "lv1", playerLevel: 1, wantLevel: 1, wantMaxHP: 600, wantPhysAtk: 45, checkAttack: true},
+		{name: "lv10", playerLevel: 10, wantLevel: 10, wantMaxHP: 2220, wantPhysAtk: 65},
+		{name: "lv100", playerLevel: 100, wantLevel: 100, wantMaxHP: 18420, wantPhysAtk: 268, checkAttack: true},
+		{name: "lv120", playerLevel: 120, wantLevel: 120, wantMaxHP: 22020, wantPhysAtk: 313},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			serverConn, clientConn := net.Pipe()
+			defer serverConn.Close()
+			defer clientConn.Close()
+
+			var (
+				mu       sync.Mutex
+				received []*protocol.Packet
+			)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for {
+					pkt, err := protocol.ReadFrame(clientConn)
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					received = append(received, pkt)
+					mu.Unlock()
+				}
+			}()
+
+			player := app.NewPlayer(serverConn, 3200+int64(tc.playerLevel), 0, 950+int32(tc.playerLevel), "试炼测验者", 10, 1, 1004)
+			player.Level = tc.playerLevel
+			player.MapID = tw_map.ChanganMapID
+			player.X = 12
+			player.Y = 46
+			player.RecalculateStats()
+			player.HP = player.TotalStats.MaxHP
+			player.MP = player.TotalStats.MaxMP
+
+			session := app.NewGameSession(serverConn)
+			session.SetPlayerForTest(player)
+			session.SetStageForTest(app.StageInWorld)
+
+			if !session.StartTrialBattle(trialNPC) {
+				t.Fatalf("启动单人试炼战斗失败")
+			}
+
+			deadline := time.Now().Add(time.Second)
+			var unitPkts []*protocol.Packet
+			for time.Now().Before(deadline) {
+				mu.Lock()
+				unitPkts = unitPkts[:0]
+				for _, pkt := range received {
+					if pkt.OpCode == protocol.OpBattleUnit {
+						unitPkts = append(unitPkts, pkt)
+					}
+				}
+				mu.Unlock()
+				if len(unitPkts) >= 11 {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if len(unitPkts) != 11 {
+				t.Fatalf("单人试炼参战单位数量异常: got=%d want=11", len(unitPkts))
+			}
+
+			var enemyCount int
+			var selfFound bool
+			for _, pkt := range unitPkts {
+				entityID, _ := pkt.GetInt(0)
+				hp, _ := pkt.GetInt(4)
+				displayLevel, _ := pkt.GetByte(5)
+				maxHP, _ := pkt.GetInt(16)
+				if entityID == player.CharID {
+					selfFound = true
+					if displayLevel != tc.playerLevel {
+						t.Fatalf("玩家参战包显示等级错误: got=%d want=%d", displayLevel, tc.playerLevel)
+					}
+					continue
+				}
+				enemyCount++
+				if displayLevel != tc.wantLevel {
+					t.Fatalf("怪物显示等级错误: id=%d got=%d want=%d", entityID, displayLevel, tc.wantLevel)
+				}
+				if hp != tc.wantMaxHP || maxHP != tc.wantMaxHP {
+					t.Fatalf("怪物血量缩放错误: id=%d got=(%d/%d) want=(%d/%d)", entityID, hp, maxHP, tc.wantMaxHP, tc.wantMaxHP)
+				}
+			}
+			if !selfFound || enemyCount != 10 {
+				t.Fatalf("参战单位构成异常: selfFound=%v enemyCount=%d", selfFound, enemyCount)
+			}
+
+			if tc.checkAttack {
+				// 归零玩家防御与减伤以直接检验怪物基础攻击力成长后的单次普攻伤害
+				player.TotalStats.PhysDef = 0
+				player.TotalStats.PhysDamageReduce = 0
+				player.TotalStats.MaxHP = 50000
+				player.HP = 50000
+
+				mu.Lock()
+				beforeRoundIdx := len(received)
+				mu.Unlock()
+
+				session.Dispatch(newBattleCmdPacket(1, player.CharID, 1, 300, 0))
+
+				var hitDmg int32
+				attackDeadline := time.Now().Add(time.Second)
+				for time.Now().Before(attackDeadline) && hitDmg == 0 {
+					mu.Lock()
+					for _, pkt := range received[beforeRoundIdx:] {
+						if pkt.OpCode != protocol.OpBattleEffect || len(pkt.Elements) < 9 {
+							continue
+						}
+						effectCount, _ := pkt.GetInt(1)
+						for i := 0; i < int(effectCount); i++ {
+							base := 2 + i*7
+							if base+6 >= len(pkt.Elements) {
+								break
+							}
+							eid, _ := pkt.GetInt(base)
+							effType, _ := pkt.GetInt(base + 3)
+							delta, _ := pkt.GetInt(base + 4)
+							if eid == player.CharID && effType == 22 && delta < 0 {
+								hitDmg = -delta
+								break
+							}
+						}
+						if hitDmg > 0 {
+							break
+						}
+					}
+					mu.Unlock()
+					if hitDmg == 0 {
+						time.Sleep(5 * time.Millisecond)
+					}
+				}
+				if hitDmg != tc.wantPhysAtk {
+					t.Fatalf("怪物普攻伤害未按每级 +5%% 缩放: got=%d want=%d", hitDmg, tc.wantPhysAtk)
+				}
+			}
+
+			_ = serverConn.Close()
+			<-done
+		})
+	}
+}
+
+// TestTrialMonsterDynamicLevelScalingTeamAverage 验证组队试炼按参战成员平均等级计算怪物等级与血量，且排除暂离队友
+func TestTrialMonsterDynamicLevelScalingTeamAverage(t *testing.T) {
+	trialNPC, ok := npc.GetNPC(70001)
+	if !ok || trialNPC == nil {
+		t.Fatalf("未找到试炼剑客 NPC 70001")
+	}
+
+	t.Run("two_member_average", func(t *testing.T) {
+		app.ResetMultiplayerStateForTest()
+		t.Cleanup(func() {
+			app.ResetMultiplayerStateForTest()
+		})
+
+		sess1, p1, q1, _ := newPipeChatSession(t, 8301, 8301, "百级队长", 2)
+		sess2, p2, q2, _ := newPipeChatSession(t, 8302, 8302, "六十级队员", 2)
+		p1.Level = 100
+		p2.Level = 60
+
+		sess1.Dispatch(teamCmdPacket(0, p1.CharID))
+		q1.waitForOpCode(t, protocol.OpTeamRoster)
+		sess1.Dispatch(teamCmdPacket(2, p2.CharID))
+		q2.waitForOpCode(t, protocol.OpTeamControl)
+		sess2.Dispatch(teamCmdPacket(3, p1.CharID))
+		q2.waitForOpCode(t, protocol.OpTeamRoster)
+		q1.waitForOpCode(t, protocol.OpTeamRoster)
+		q2.waitUntil(t, func(p *protocol.Packet) bool {
+			return p.OpCode == protocol.OpTeamControl && len(p.Elements) >= 2 && p.Elements[0].Value == int16(17)
+		})
+
+		if !sess1.StartTrialBattle(trialNPC) {
+			t.Fatalf("双人组队发起试炼战斗失败")
+		}
+		if !sess1.IsInBattle() || !sess2.IsInBattle() {
+			t.Fatalf("双人组队进战状态异常: p1=%v p2=%v", sess1.IsInBattle(), sess2.IsInBattle())
+		}
+
+		const (
+			wantAvgLevel = int8(80)
+			wantAvgHP    = int32(14820)
+		)
+		for viewerName, q := range map[string]*packetCaptureQueue{"队长": q1, "队员": q2} {
+			units := collectBattleUnits(t, q, 12)
+			var enemyCount int
+			for _, pkt := range units {
+				eid, _ := pkt.GetInt(0)
+				hp, _ := pkt.GetInt(4)
+				lvl, _ := pkt.GetByte(5)
+				maxHP, _ := pkt.GetInt(16)
+				switch eid {
+				case p1.CharID:
+					if lvl != 100 {
+						t.Fatalf("%s视角队长显示等级错误: got=%d want=100", viewerName, lvl)
+					}
+				case p2.CharID:
+					if lvl != 60 {
+						t.Fatalf("%s视角队员显示等级错误: got=%d want=60", viewerName, lvl)
+					}
+				default:
+					enemyCount++
+					if lvl != wantAvgLevel {
+						t.Fatalf("%s视角怪物平均等级错误: id=%d got=%d want=%d", viewerName, eid, lvl, wantAvgLevel)
+					}
+					if hp != wantAvgHP || maxHP != wantAvgHP {
+						t.Fatalf("%s视角怪物平均等级血量错误: id=%d got=(%d/%d) want=(%d/%d)", viewerName, eid, hp, maxHP, wantAvgHP, wantAvgHP)
+					}
+				}
+			}
+			if enemyCount != 10 {
+				t.Fatalf("%s视角敌方数量异常: got=%d want=10", viewerName, enemyCount)
+			}
+		}
+	})
+
+	t.Run("away_member_excluded_from_average", func(t *testing.T) {
+		app.ResetMultiplayerStateForTest()
+		t.Cleanup(func() {
+			app.ResetMultiplayerStateForTest()
+		})
+
+		sess1, p1, q1, _ := newPipeChatSession(t, 8311, 8311, "百级队长", 2)
+		sess2, p2, q2, _ := newPipeChatSession(t, 8312, 8312, "四十级跟队", 2)
+		sess3, p3, q3, _ := newPipeChatSession(t, 8313, 8313, "十级暂离", 2)
+		p1.Level = 100
+		p2.Level = 40
+		p3.Level = 10
+
+		sess1.Dispatch(teamCmdPacket(0, p1.CharID))
+		q1.waitForOpCode(t, protocol.OpTeamRoster)
+		for _, member := range []struct {
+			sess   *app.GameSession
+			player *app.Player
+			q      *packetCaptureQueue
+		}{
+			{sess2, p2, q2},
+			{sess3, p3, q3},
+		} {
+			sess1.Dispatch(teamCmdPacket(2, member.player.CharID))
+			member.q.waitForOpCode(t, protocol.OpTeamControl)
+			member.sess.Dispatch(teamCmdPacket(3, p1.CharID))
+			member.q.waitForOpCode(t, protocol.OpTeamRoster)
+			q1.waitForOpCode(t, protocol.OpTeamRoster)
+		}
+
+		sess3.Dispatch(teamCmdPacket(56, p3.CharID))
+		q3.waitUntil(t, func(p *protocol.Packet) bool {
+			return p.OpCode == protocol.OpTeamControl && len(p.Elements) >= 2 && p.Elements[0].Value == int16(18)
+		})
+
+		if !sess1.StartTrialBattle(trialNPC) {
+			t.Fatalf("含暂离成员的队伍发起试炼战斗失败")
+		}
+		if sess3.IsInBattle() {
+			t.Fatalf("暂离队员不应被拉入试炼战斗")
+		}
+
+		// 实际参战为 100 级队长与 40 级跟队队员，平均等级应为 70，而非含 10 级暂离队员的 50
+		const (
+			wantTeamLevel = int8(70)
+			wantTeamHP    = int32(13020)
+		)
+		units1 := collectBattleUnits(t, q1, 12)
+		for _, pkt := range units1 {
+			eid, _ := pkt.GetInt(0)
+			if eid == p1.CharID || eid == p2.CharID {
+				continue
+			}
+			lvl, _ := pkt.GetByte(5)
+			maxHP, _ := pkt.GetInt(16)
+			if lvl != wantTeamLevel || maxHP != wantTeamHP {
+				t.Fatalf("排除暂离队友后的怪物等级/血量错误: got=(Lv %d, HP %d) want=(Lv %d, HP %d)",
+					lvl, maxHP, wantTeamLevel, wantTeamHP)
+			}
+		}
+
+		// 暂离队员自行开战按单人自身等级 10 级计算
+		if !sess3.StartTrialBattle(trialNPC) {
+			t.Fatalf("暂离队员单人发起试炼战斗失败")
+		}
+		units3 := collectBattleUnits(t, q3, 11)
+		for _, pkt := range units3 {
+			eid, _ := pkt.GetInt(0)
+			if eid == p3.CharID {
+				continue
+			}
+			lvl, _ := pkt.GetByte(5)
+			maxHP, _ := pkt.GetInt(16)
+			if lvl != 10 || maxHP != 2220 {
+				t.Fatalf("暂离队员单人开战怪物等级/血量错误: got=(Lv %d, HP %d) want=(Lv 10, HP 2220)", lvl, maxHP)
+			}
+		}
+	})
+}
+
+

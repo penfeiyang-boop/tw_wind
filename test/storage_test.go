@@ -179,8 +179,13 @@ func TestCharacterSlotsAndPersistence(t *testing.T) {
 	if restoredPlayer.Level != 25 || restoredPlayer.Wealth.SilverCoins != 888888 {
 		t.Errorf("等级或财富数据还原不一致")
 	}
-	if restoredPlayer.TotalStats.PhysAtk != statsBeforeSave.PhysAtk {
-		t.Errorf("战斗物理攻击力未准确还原: 原值 %d, 还原值 %d", statsBeforeSave.PhysAtk, restoredPlayer.TotalStats.PhysAtk)
+	restoredWeapon := restoredPlayer.Equipment.Slots[int16(app.EquipSlotWeapon)]
+	if restoredWeapon == nil || restoredWeapon.EnhanceLevel != 0 {
+		t.Errorf("读档还原后历史装备强化等级应自动清零: %+v", restoredWeapon)
+	}
+	if statsBeforeSave.PhysAtk != 451 || restoredPlayer.TotalStats.PhysAtk != 334 {
+		t.Errorf("读档清除强化后物理攻击力重算异常: 存档前(含+5强化)=%d, 还原后(清零强化)=%d (期望 451 -> 334)",
+			statsBeforeSave.PhysAtk, restoredPlayer.TotalStats.PhysAtk)
 	}
 
 	// 删除槽位 1 角色，验证槽位正常释放

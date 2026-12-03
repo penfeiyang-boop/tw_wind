@@ -98,6 +98,26 @@ func (h *SceneBroadcastHub) RegisterOrUpdate(s *GameSession, snap scenePlayerSna
 	h.addMapMemberLocked(snap.MapID, snap.CharID)
 }
 
+// UpdateRealmBadge 更新在线玩家快照中的实力徽章并返回其所在地图与是否发生变更
+func (h *SceneBroadcastHub) UpdateRealmBadge(charID int32, badge int8) (int32, bool) {
+	if charID <= 0 {
+		return 0, false
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	entry, ok := h.entries[charID]
+	if !ok {
+		return 0, false
+	}
+	if entry.snapshot.RealmBadge == badge {
+		return entry.snapshot.MapID, false
+	}
+	entry.snapshot.RealmBadge = badge
+	return entry.snapshot.MapID, true
+}
+
 // UpdatePosition 更新玩家所在地图中的最新坐标快照
 func (h *SceneBroadcastHub) UpdatePosition(charID, mapID int32, x, y int16) {
 	if charID <= 0 {
@@ -791,6 +811,36 @@ func (s *GameSession) broadcastSceneMovement(mapID, charID int32, oldX, oldY, x,
 			}
 		}
 		_ = other.session.SendPacket(movePkt)
+	}
+}
+
+func newRealmBadgeUpdatePacket(charID int32, badge int8) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpPlayerWealth).
+		AddByte(0).
+		AddInt(charID).
+		AddInt(1).
+		AddInt(39).
+		AddInt(int32(badge))
+}
+
+// syncSceneRealmBadge 在实力徽章变化时更新场景快照并向同地图其他玩家广播属性 39
+func (s *GameSession) syncSceneRealmBadge() {
+	if s.stage != StageInWorld || s.player == nil || s.player.CharID <= 0 {
+		return
+	}
+	mapID, changed := GlobalSceneHub.UpdateRealmBadge(s.player.CharID, s.player.RealmBadge)
+	if !changed || mapID <= 0 {
+		return
+	}
+	peers := GlobalSceneHub.ListOtherSessions(mapID, s.player.CharID)
+	if len(peers) == 0 {
+		return
+	}
+	pkt := newRealmBadgeUpdatePacket(s.player.CharID, s.player.RealmBadge)
+	for _, peer := range peers {
+		if !peer.isClosed() {
+			_ = peer.SendPacket(pkt)
+		}
 	}
 }
 

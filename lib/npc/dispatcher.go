@@ -33,7 +33,7 @@ func NewDispatcher() *Dispatcher {
 	d.catHandlers[CategoryFunction] = NewDialogueActionHandler()
 
 	// 注册特定 NPC 专属定制处理器
-	d.npcHandlers[70013] = NewForgeActionHandler()       // 连成大师：装备神铸强化升级专属处理器
+	d.npcHandlers[70013] = NewForgeActionHandler()       // 连成大师：提示装备强化与追加功能已关闭并引导前往天工铸造师
 	d.npcHandlers[70038] = NewCraftMasterActionHandler() // 天工铸造师：装备品质提升与升阶锻造工坊
 
 	return d

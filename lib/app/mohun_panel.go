@@ -118,17 +118,17 @@ type MohunSystem struct {
 
 // MohunKinds 定义十一大魔魂类型及其十级仙品满值与客户端 5XX1616 图集切片坐标（百分比属性按万分比存储）
 var MohunKinds = []MohunKindDef{
-	{KindID: 1, Name: "蚩尤之魂", StatKey: "phys_atk", StatName: "物攻", ImmortalMaxVal: 2000, AtlasXX: 87, FrameFF: 0},
+	{KindID: 1, Name: "蚩尤之魂", StatKey: "phys_atk", StatName: "物攻", ImmortalMaxVal: 2000, AtlasXX: 87, FrameFF: 1},
 	{KindID: 2, Name: "轩辕之魂", StatKey: "mag_atk", StatName: "法攻", ImmortalMaxVal: 2000, AtlasXX: 87, FrameFF: 2},
-	{KindID: 3, Name: "伏羲之魂", StatKey: "phys_def", StatName: "物防", ImmortalMaxVal: 2000, AtlasXX: 87, FrameFF: 5},
-	{KindID: 4, Name: "女娲之魂", StatKey: "mag_def", StatName: "法防", ImmortalMaxVal: 2000, AtlasXX: 87, FrameFF: 7},
-	{KindID: 5, Name: "神农之魂", StatKey: "max_hp", StatName: "生命", ImmortalMaxVal: 4000, AtlasXX: 87, FrameFF: 6},
-	{KindID: 6, Name: "夸父之魂", StatKey: "phys_block", StatName: "格挡", ImmortalMaxVal: 2000, IsPercent: true, AtlasXX: 87, FrameFF: 20},
-	{KindID: 7, Name: "刑天之魂", StatKey: "crit", StatName: "暴击", ImmortalMaxVal: 2000, IsPercent: true, AtlasXX: 87, FrameFF: 3},
+	{KindID: 3, Name: "伏羲之魂", StatKey: "phys_def", StatName: "物防", ImmortalMaxVal: 2000, AtlasXX: 87, FrameFF: 0},
+	{KindID: 4, Name: "女娲之魂", StatKey: "mag_def", StatName: "法防", ImmortalMaxVal: 2000, AtlasXX: 87, FrameFF: 3},
+	{KindID: 5, Name: "神农之魂", StatKey: "max_hp", StatName: "生命", ImmortalMaxVal: 4000, AtlasXX: 87, FrameFF: 4},
+	{KindID: 6, Name: "夸父之魂", StatKey: "phys_block", StatName: "格挡", ImmortalMaxVal: 2000, IsPercent: true, AtlasXX: 87, FrameFF: 5},
+	{KindID: 7, Name: "刑天之魂", StatKey: "crit", StatName: "暴击", ImmortalMaxVal: 2000, IsPercent: true, AtlasXX: 87, FrameFF: 6},
 	{KindID: 8, Name: "玄女之魂", StatKey: "crit_resist", StatName: "免暴", ImmortalMaxVal: 2000, IsPercent: true, AtlasXX: 87, FrameFF: 29},
-	{KindID: 9, Name: "帝俊之魂", StatKey: "phys_flat_dmg", StatName: "物理致伤", ImmortalMaxVal: 500, AtlasXX: 87, FrameFF: 25},
-	{KindID: 10, Name: "后土之魂", StatKey: "mag_flat_dmg", StatName: "法术致伤", ImmortalMaxVal: 500, AtlasXX: 87, FrameFF: 28},
-	{KindID: 11, Name: "烛龙之魂", StatKey: "mag_block", StatName: "法术格挡", ImmortalMaxVal: 2000, IsPercent: true, AtlasXX: 87, FrameFF: 21},
+	{KindID: 9, Name: "帝俊之魂", StatKey: "phys_flat_dmg", StatName: "物理致伤", ImmortalMaxVal: 500, AtlasXX: 87, FrameFF: 8},
+	{KindID: 10, Name: "后土之魂", StatKey: "mag_flat_dmg", StatName: "法术致伤", ImmortalMaxVal: 500, AtlasXX: 87, FrameFF: 9},
+	{KindID: 11, Name: "烛龙之魂", StatKey: "mag_block", StatName: "法术格挡", ImmortalMaxVal: 2000, IsPercent: true, AtlasXX: 87, FrameFF: 7},
 }
 
 // MohunFragmentProtoID 为魔魂碎片在背包中展示的图标原型编号（对应 5251616 图集第 8 帧无光效框）
@@ -1268,11 +1268,7 @@ func formatMohunCellSpec(protoID int32, badge int32, tag int, token int64) strin
 }
 
 func formatMohunOrbBagCell(orb *MohunOrb) string {
-	badge := int32(orb.Level)
-	if orb.IsExpPill() {
-		badge = 0
-	}
-	return formatMohunCellSpec(orb.ProtoID(), badge, 0, orb.InstanceID)
+	return formatMohunCellSpec(orb.ProtoID(), 0, 0, orb.InstanceID)
 }
 
 // buildMohunBagCells 按碎片（每格最高 99 叠堆）在前、魔魂珠在后、空位填 "&" 的顺序构建魔魂背包网格内容
@@ -1413,7 +1409,7 @@ func (s *GameSession) refreshMohunMainInPlace() {
 			equipCells[i] = "&"
 			continue
 		}
-		equipCells[i] = formatMohunCellSpec(orb.ProtoID(), int32(orb.Level), 0, orb.InstanceID)
+		equipCells[i] = formatMohunCellSpec(orb.ProtoID(), 0, 0, orb.InstanceID)
 	}
 	s.sendMohunText(MohunEquipTable, strings.Join(equipCells, "_@"))
 
@@ -1572,12 +1568,11 @@ func (s *GameSession) openMohunDetailPageFrom(orb *MohunOrb, equipped bool, slot
 	s.mohunSelectedSlot = slotIdx
 
 	qTag := config.QualityColorTag(orb.Quality)
-	qName := config.QualityTierName(orb.Quality)
-	ms := s.player.EnsureMohun()
 
 	if orb.IsExpPill() {
+		ms := s.player.EnsureMohun()
 		lines := []string{
-			fmt.Sprintf("*9名称：%s%s（%s）", qTag, orb.Name, qName),
+			fmt.Sprintf("*9名称：%s%s", qTag, orb.Name),
 			fmt.Sprintf("*9用途：*3卖出可获得 %d 魔魂经验", MohunExpPillValue),
 			fmt.Sprintf("*9持有魔魂经验：*3%d", ms.ExpPool),
 			fmt.Sprintf("*9卖出可得：*6%d 魔魂经验", orb.MohunSellExp()),
@@ -1612,35 +1607,24 @@ func (s *GameSession) openMohunDetailPageFrom(orb *MohunOrb, equipped bool, slot
 	}
 
 	needExp := MohunExpRequiredForQuality(orb.Quality, orb.Level)
-	expLine := fmt.Sprintf("*9升级所需：*6%d 魔魂经验", needExp)
+	expLine := fmt.Sprintf("*9升级所需经验：*6%d", needExp)
 	if orb.Level >= MohunMaxLevel {
-		expLine = "*9升级所需：*5已满级"
+		expLine = "*9升级所需经验：*5已满级"
 	}
-	statusText := "背包存放中"
 	btnA := "装备魔魂"
 	btnB := "升级魔魂"
 	if fromHunt {
-		statusText = "临时背包存放中"
 		btnA = "提取到主背包"
 		btnB = "卖出魔魂"
 	} else if equipped {
-		statusText = fmt.Sprintf("已佩戴（槽位 %d）", slotIdx+1)
 		btnA = "卸下魔魂"
 	}
 
-	sellFrag := orb.MohunSellFragments()
-	sellRewardLine := fmt.Sprintf("*9卖出可得：*6%d 魔魂经验", orb.MohunSellExp())
-	if sellFrag > 0 {
-		sellRewardLine = fmt.Sprintf("*9卖出可得：*6%d 魔魂经验、%d 魔魂精粹", orb.MohunSellExp(), sellFrag)
-	}
 	bodyText := strings.Join([]string{
-		fmt.Sprintf("*9魔魂名称：%s%s（%s）", qTag, orb.Name, qName),
-		fmt.Sprintf("*9当前等级：*6%d/%d 级", orb.Level, MohunMaxLevel),
+		fmt.Sprintf("*9魔魂名称：%s%s", qTag, orb.Name),
 		fmt.Sprintf("*9属性加成：*3%s", FormatMohunStatDesc(orb)),
 		expLine,
-		fmt.Sprintf("*9持有魔魂经验：*3%d", ms.ExpPool),
-		sellRewardLine,
-		fmt.Sprintf("*9当前状态：*0%s", statusText),
+		fmt.Sprintf("*9当前等级：*6%d/%d 级", orb.Level, MohunMaxLevel),
 	}, "_")
 
 	closeOld := protocol.NewPacket(protocol.OpUIForm)

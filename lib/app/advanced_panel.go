@@ -237,6 +237,49 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	return pb
 }
 
+type strengthBadgeThreshold struct {
+	minPower int
+	badge    int8
+	name     string
+}
+
+var strengthBadgeThresholds = []strengthBadgeThreshold{
+	{minPower: 1600, badge: 13, name: "天"},
+	{minPower: 1400, badge: 12, name: "圣"},
+	{minPower: 1200, badge: 11, name: "皇"},
+	{minPower: 1000, badge: 10, name: "帝"},
+	{minPower: 900, badge: 9, name: "神"},
+	{minPower: 800, badge: 8, name: "仙"},
+	{minPower: 700, badge: 7, name: "王"},
+	{minPower: 600, badge: 6, name: "将"},
+	{minPower: 500, badge: 5, name: "督"},
+	{minPower: 400, badge: 4, name: "尉"},
+	{minPower: 300, badge: 3, name: "侠"},
+	{minPower: 200, badge: 2, name: "勇"},
+	{minPower: 100, badge: 1, name: "武"},
+	{minPower: 0, badge: 0, name: "民"},
+}
+
+// StrengthBadgeFromPower 根据人物总实力返回客户端实力徽章帧索引（0「民」至 13「天」）
+func StrengthBadgeFromPower(grandTotal int) int8 {
+	for _, tier := range strengthBadgeThresholds {
+		if grandTotal >= tier.minPower {
+			return tier.badge
+		}
+	}
+	return 0
+}
+
+// StrengthBadgeName 返回实力徽章帧索引（0 至 13）对应的中文等级名称
+func StrengthBadgeName(badge int8) string {
+	for _, tier := range strengthBadgeThresholds {
+		if tier.badge == badge {
+			return tier.name
+		}
+	}
+	return ""
+}
+
 // FormatAdvancedTabBody 生成【人物高级】四大页签对应的富文本展示内容
 func FormatAdvancedTabBody(p *Player, tab int) string {
 	if p == nil {

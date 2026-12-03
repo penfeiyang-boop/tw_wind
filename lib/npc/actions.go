@@ -553,33 +553,30 @@ func (h *DialogueActionHandler) OnConfirm(ctx *ActionContext) error {
 	return nil
 }
 
-// ForgeActionHandler 装备神铸与强化升级类 NPC 动作处理器（连成大师专属）
+// ForgeActionHandler 连成大师交互动作处理器（装备强化与追加功能已关闭，引导前往天工铸造师）
 type ForgeActionHandler struct {
 	BaseHandler
 }
 
-// NewForgeActionHandler 创建装备神铸升级动作处理器
+// NewForgeActionHandler 创建连成大师交互处理器
 func NewForgeActionHandler() *ForgeActionHandler {
 	return &ForgeActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
 }
 
-// OnClick 检索玩家已穿戴装备并弹出强化确认窗
+// OnClick 响应点击连成大师，提示装备强化与追加功能已关闭并引导前往天工铸造师
 func (h *ForgeActionHandler) OnClick(ctx *ActionContext) error {
 	if err := sendInteractionReceipt(ctx.Session); err != nil {
 		return err
 	}
 
-	gear, ok := ctx.Player.GetFirstGear()
-	if !ok || gear == nil {
-		prompt := "连成大师：少侠身上尚未穿戴任何兵刃防具，快去城东装备铺挑选一件吧！"
-		return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
+	prompt := "连成大师：装备强化与追加功能已关闭，请前往【天工铸造师】进行升阶、提品、鉴定与灵石镶嵌。"
+	if ctx.NPC != nil && ctx.NPC.Dialogue != nil && ctx.NPC.Dialogue.Prompt != "" {
+		prompt = ctx.NPC.Dialogue.Prompt
 	}
-
-	prompt := fmt.Sprintf("连成大师：老夫可为你神铸升级身上穿戴的【%s】(当前 +%d)！是否消耗 50 仙晶进行强化升级？", gear.Name, gear.EnhanceLevel)
 	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
 }
 
-// CraftMasterActionHandler 长安天工铸造师交互处理器（装备品质提升与升级工坊）
+// CraftMasterActionHandler 长安天工铸造师交互处理器（装备升阶、提品、鉴定与镶嵌工坊）
 type CraftMasterActionHandler struct {
 	BaseHandler
 }
@@ -589,7 +586,7 @@ func NewCraftMasterActionHandler() *CraftMasterActionHandler {
 	return &CraftMasterActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
 }
 
-// OnClick 响应点击天工铸造师，优先打开 Form 187 锻造工坊界面，无客户端界面时回退确认框
+// OnClick 响应点击天工铸造师，优先打开 Form 188 锻造工坊界面，无客户端界面时回退确认框
 func (h *CraftMasterActionHandler) OnClick(ctx *ActionContext) error {
 	if err := sendInteractionReceipt(ctx.Session); err != nil {
 		return err
@@ -605,7 +602,7 @@ func (h *CraftMasterActionHandler) OnClick(ctx *ActionContext) error {
 		return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
 	}
 
-	prompt := fmt.Sprintf("天工铸造师：可为【%s】(+%d) 提升品质或强化升阶，请在锻造界面中选择操作。", gear.Name, gear.EnhanceLevel)
+	prompt := fmt.Sprintf("天工铸造师：可为【%s】进行升阶、提品、鉴定、开孔或镶嵌灵石，请在锻造界面中选择操作。", gear.Name)
 	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
 }
 
@@ -614,36 +611,13 @@ func (h *CraftMasterActionHandler) OnConfirm(ctx *ActionContext) error {
 	if ctx.Session.OpenForgeWorkshop(ctx.NPC) {
 		return nil
 	}
-	ctx.Session.SendNotice("请在长安天工铸造师锻造界面中选择提升品质、强化升级或升阶等级！")
+	ctx.Session.SendNotice("请在长安天工铸造师锻造界面中选择升阶、提品、鉴定、开凹槽或镶嵌灵石！")
 	return nil
 }
 
-// OnConfirm 扣除 50 仙晶并强化装备属性与战力
+// OnConfirm 拒绝在连成大师处追加或强化装备，不扣除仙晶也不调用 EnhanceGear
 func (h *ForgeActionHandler) OnConfirm(ctx *ActionContext) error {
-	gear, ok := ctx.Player.GetFirstGear()
-	if !ok || gear == nil {
-		ctx.Session.SendNotice("身上尚未穿戴任何装备，无法进行神铸强化。")
-		return nil
-	}
-
-	// 强化升级每次消耗 50 仙晶
-	const enhanceCost = int32(50)
-	if !ctx.Player.DeductCrystals(enhanceCost) {
-		ctx.Session.SendNotice(fmt.Sprintf("仙晶不足！神铸升级需花费 %d 仙晶，当前所持不足。", enhanceCost))
-		return nil
-	}
-
-	upgraded, err := ctx.Player.EnhanceGear()
-	if err != nil {
-		ctx.Player.AddCrystals(enhanceCost) // 异常回退
-		ctx.Session.SendNotice(err.Error())
-		return err
-	}
-
-	ctx.Session.SyncWealth()
-	combatPower := ctx.Player.GetCombatPower()
-	ctx.Session.SendNotice(fmt.Sprintf("【神铸大捷】连成大师挥锤淬炼，【%s】升级至 +%d！角色战斗力飙升至 %d！", upgraded.Name, upgraded.EnhanceLevel, combatPower))
-	ctx.Session.SendSysMsg(fmt.Sprintf("连成大师：神兵开锋！少侠的【%s +%d】神光璀璨，攻防属性全面暴涨！", upgraded.Name, upgraded.EnhanceLevel))
+	ctx.Session.SendNotice("装备强化与追加功能已关闭，请前往【天工铸造师】进行升阶、提品、鉴定与灵石镶嵌。")
 	return nil
 }
 

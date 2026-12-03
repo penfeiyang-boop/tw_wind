@@ -108,6 +108,7 @@ type sparFighter struct {
 	name         string
 	modelID      int32
 	sectID       int16
+	avatarID     int16
 	level        int16
 	hp           int32
 	maxHP        int32
@@ -150,6 +151,7 @@ type sparSubmittedCommand struct {
 	skillName string
 	skillLvl  int16
 	itemHeal  int32
+	itemMana  int32
 	itemName  string
 	isAuto    bool
 }
@@ -459,6 +461,7 @@ func buildSparFighter(s *GameSession, camp int16) *sparFighter {
 		name:        name,
 		modelID:     modelID,
 		sectID:      p.SectID,
+		avatarID:    ResolvePlayerAvatarID(p.SpriteID, p.RaceCode, p.Gender),
 		level:       int16(p.Level),
 		hp:          battleHP,
 		maxHP:       maxHP,
@@ -611,7 +614,8 @@ func (sb *SparBattle) start() {
 			pkt := newBattleCombatantPacket(
 				f.unitID,
 				f.modelID,
-				f.sectID,
+				f.level,
+				f.avatarID,
 				f.camp,
 				f.hp,
 				f.maxHP,
@@ -1041,7 +1045,7 @@ func (sb *SparBattle) executeFighterActionLocked(out *[]sparOutboundPacket, acto
 		)
 
 	case battleActionUseItem:
-		if sub.itemHeal <= 0 {
+		if sub.itemHeal <= 0 && sub.itemMana <= 0 {
 			sb.queueActionWithEffectsLocked(
 				out,
 				actor.unitID,
@@ -1054,14 +1058,7 @@ func (sb *SparBattle) executeFighterActionLocked(out *[]sparOutboundPacket, acto
 			)
 			return
 		}
-		healAmount := sub.itemHeal
-		if actor.hp+healAmount > actor.maxHP {
-			healAmount = actor.maxHP - actor.hp
-		}
-		if healAmount < 0 {
-			healAmount = 0
-		}
-		actor.hp += healAmount
+		effects := applyConsumableRestoreEffects(actor.unitID, &actor.hp, actor.maxHP, &actor.mp, actor.maxMP, sub.itemHeal, sub.itemMana)
 		itemName := sub.itemName
 		if itemName == "" {
 			itemName = "金创药"
@@ -1074,7 +1071,7 @@ func (sb *SparBattle) executeFighterActionLocked(out *[]sparOutboundPacket, acto
 			actor.unitID,
 			0,
 			itemName,
-			healingBattleEffect(actor.unitID, healAmount),
+			effects...,
 		)
 
 	case battleActionSkill:

@@ -284,11 +284,19 @@ func (s *GameSession) refreshForgeStateInPlace() {
 
 		gemSuffix := ""
 		if selectedGem != nil {
-			gemSuffix = " +" + selectedGem.Name
+			if selectedGem.Count > 1 {
+				gemSuffix = fmt.Sprintf(" +%s x%d", selectedGem.Name, selectedGem.Count)
+			} else {
+				gemSuffix = " +" + selectedGem.Name
+			}
 		}
 		titleText = fmt.Sprintf("%d名称：%s(%d级 凹槽%d/%d)%s", forgeTitleColorDigit(qTier), selected.Name, selected.RequiredLevel, selected.SocketCount, config.MaxEquipmentSockets, gemSuffix)
 	} else if selectedGem != nil {
-		titleText = fmt.Sprintf("9灵石：%s", selectedGem.Name)
+		if selectedGem.Count > 1 {
+			titleText = fmt.Sprintf("9灵石：%s x%d", selectedGem.Name, selectedGem.Count)
+		} else {
+			titleText = fmt.Sprintf("9灵石：%s", selectedGem.Name)
+		}
 	}
 
 	if selectedGem != nil {
@@ -390,7 +398,7 @@ func (s *GameSession) sendForgeItemDetail(item *Item) {
 			desc = formatItemFallbackForViewer(item, viewerSect)
 		}
 	} else if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && gemTpl != nil {
-		protoID = item.TemplateID
+		protoID = config.NormalizeGemTemplateID(item.TemplateID)
 		desc = config.FormatGemDetailDescription(gemTpl, item.Count)
 	} else {
 		protoID = item.TemplateID
@@ -792,6 +800,11 @@ func (s *GameSession) forgeAppraiseItem(instanceID int64) {
 		s.refreshForgeStateInPlace()
 		return
 	}
+	if item.IsIdentified {
+		s.sendForgeNotice(fmt.Sprintf("【%s】已经鉴定过，无法重复鉴定", item.Name))
+		s.refreshForgeStateInPlace()
+		return
+	}
 	cost := forgeAppraiseCost(item)
 	if !s.player.DeductSilver(cost) {
 		s.sendForgeNotice(fmt.Sprintf("银两不足，鉴定 %s 需要 %d 两", item.Name, cost))
@@ -901,6 +914,8 @@ func (s *GameSession) forgeInlayGem(equipID, gemID int64) {
 		ackPkt.AddShort(3)
 		ackPkt.AddInt(int32(removedGemID))
 		_ = s.SendPacket(ackPkt)
+	} else if remGem, remSlot, ok := s.player.FindBagItem(gemID); ok && remGem != nil {
+		s.sendItemSyncPacket(remGem, 0, remSlot)
 	}
 
 	s.SyncWealth()

@@ -2710,3 +2710,173 @@ func TestStaleTemplateHealingAndFallbackDetailAttributes(t *testing.T) {
 	}
 }
 
+// TestAppraiseRejectsAlreadyIdentifiedEquipment 验证已鉴定装备再次调用鉴定接口会被拒绝且保留既有资质与属性不变
+func TestAppraiseRejectsAlreadyIdentifiedEquipment(t *testing.T) {
+	player := app.NewPlayer(nil, 9501, 0, 9501, "鉴宝校验", 4, 1, 1001)
+	sword, err := app.NewEquipmentItemFromTemplate(1600090030, config.QualityImmortal)
+	if err != nil {
+		t.Fatalf("构建桃木剑失败: %v", err)
+	}
+	if _, err := player.AddBagItem(sword); err != nil {
+		t.Fatalf("加入背包失败: %v", err)
+	}
+
+	_, quals, err := player.AppraiseBagItem(sword.InstanceID)
+	if err != nil || len(quals) == 0 {
+		t.Fatalf("首次鉴定未鉴定装备应成功: err=%v quals=%+v", err, quals)
+	}
+	snapshotQuals := append([]config.QualificationEntry(nil), sword.Qualifications...)
+	snapshotStats := sword.Stats
+	snapshotScore := sword.Score
+
+	_, _, err = player.AppraiseBagItem(sword.InstanceID)
+	if err == nil || !strings.Contains(err.Error(), "已经鉴定过，无法重复鉴定") {
+		t.Fatalf("重复鉴定已鉴定装备应返回拒绝错误，实际: %v", err)
+	}
+	if len(sword.Qualifications) != len(snapshotQuals) {
+		t.Fatalf("重复鉴定失败后资质词条数量不应变化: got=%d want=%d", len(sword.Qualifications), len(snapshotQuals))
+	}
+	for i := range snapshotQuals {
+		if sword.Qualifications[i] != snapshotQuals[i] {
+			t.Fatalf("重复鉴定失败后资质词条内容不应被改写: got=%+v want=%+v", sword.Qualifications[i], snapshotQuals[i])
+		}
+	}
+	if sword.Stats != snapshotStats || sword.Score != snapshotScore || !sword.IsIdentified {
+		t.Fatalf("重复鉴定失败后装备属性与评分不应发生变化")
+	}
+}
+
+// TestEnhancementDisabledAndClearAllEquipmentEnhancements 验证强化接口已关闭，且历史强化记录可通过 ClearAllEquipmentEnhancements 全量清理并重算基础属性
+func TestEnhancementDisabledAndClearAllEquipmentEnhancements(t *testing.T) {
+	player := app.NewPlayer(nil, 9502, 0, 9502, "清零试炼", 4, 1, 1001)
+
+	equipTpl, ok := config.GetEquipmentTemplate(1600090030)
+	if !ok || equipTpl == nil {
+		t.Fatalf("缺少测试模板 1600090030")
+	}
+	armorTpl, ok := config.GetEquipmentTemplate(200090000)
+	if !ok || armorTpl == nil {
+		t.Fatalf("缺少测试模板 200090000")
+	}
+
+	makeEnhanced := func(id int64, tpl *config.EquipmentTemplate, quality int8, enh int16) *app.Item {
+		computed := tpl.ComputeStats(quality, enh)
+		it := &app.Item{
+			InstanceID:   id,
+			TemplateID:   tpl.TemplateID,
+			Name:         tpl.Name,
+			Type:         app.ItemTypeEquip,
+			Slot:         app.EquipSlot(tpl.Slot),
+			Quality:      quality,
+			EnhanceLevel: enh,
+			Stats: app.CombatStats{
+				PhysAtk:  computed.PhysAtk,
+				MagAtk:   computed.MagAtk,
+				PhysDef:  computed.PhysDef,
+				MagDef:   computed.MagDef,
+				MaxHP:    computed.MaxHP,
+				MaxMP:    computed.MaxMP,
+				Speed:    int16(computed.Speed),
+				Hit:      int16(computed.Hit),
+				Dodge:    int16(computed.Dodge),
+				PhysCrit: int16(computed.Crit) * 100,
+			},
+		}
+		it.CalculateScore()
+		return it
+	}
+
+	equippedSword := makeEnhanced(91001, equipTpl, config.QualityImmortal, 6)
+	bagArmor := makeEnhanced(91002, armorTpl, config.QualityExquisite, 4)
+	storageArmor := makeEnhanced(91003, armorTpl, config.QualityGood, 3)
+	essenceItem := &app.Item{
+		InstanceID:   91004,
+		TemplateID:   9990001,
+		Name:         "历史强化魔精",
+		Type:         app.ItemTypeEquip,
+		Slot:         app.EquipSlotNecklace,
+		Quality:      config.QualityCommon,
+		EnhanceLevel: 5,
+		Stats:        app.CombatStats{PhysAtk: 40},
+	}
+	essenceItem.CalculateScore()
+
+	player.EquipItem(equippedSword)
+	_, _ = player.AddBagItem(bagArmor)
+	player.Storage.Slots[1] = storageArmor
+	player.EssenceSlot.Slots[1] = essenceItem
+
+	beforeStats := equippedSword.Stats
+	if _, err := player.EnhanceFirstEquippedItem(); err == nil || !strings.Contains(err.Error(), "装备追加与强化功能已关闭") {
+		t.Fatalf("EnhanceFirstEquippedItem 应返回关闭错误，实际: %v", err)
+	}
+	if _, _, err := player.UpgradeItemEnhance(bagArmor.InstanceID); err == nil || !strings.Contains(err.Error(), "装备追加与强化功能已关闭") {
+		t.Fatalf("UpgradeItemEnhance 应返回关闭错误，实际: %v", err)
+	}
+	if _, err := player.EnhanceGear(); err == nil || !strings.Contains(err.Error(), "装备追加与强化功能已关闭") {
+		t.Fatalf("EnhanceGear 应返回关闭错误，实际: %v", err)
+	}
+	if equippedSword.EnhanceLevel != 6 || equippedSword.Stats != beforeStats || bagArmor.EnhanceLevel != 4 {
+		t.Fatalf("关闭后的强化调用不得修改装备强化等级或基础属性")
+	}
+
+	if !player.ClearAllEquipmentEnhancements() {
+		t.Fatalf("存在历史强化装备时 ClearAllEquipmentEnhancements 应返回 true")
+	}
+	if player.ClearAllEquipmentEnhancements() {
+		t.Fatalf("重复调用 ClearAllEquipmentEnhancements 时不应再报告变更")
+	}
+
+	wantEquipBase := equipTpl.ComputeStats(config.QualityImmortal, 0)
+	if equippedSword.EnhanceLevel != 0 || equippedSword.Stats.PhysAtk != wantEquipBase.PhysAtk || equippedSword.Stats.Hit != int16(wantEquipBase.Hit) {
+		t.Fatalf("已穿戴装备清零后基础属性异常: lvl=%d stats=%+v wantAtk=%d", equippedSword.EnhanceLevel, equippedSword.Stats, wantEquipBase.PhysAtk)
+	}
+	wantBagBase := armorTpl.ComputeStats(config.QualityExquisite, 0)
+	if bagArmor.EnhanceLevel != 0 || bagArmor.Stats.PhysDef != wantBagBase.PhysDef || bagArmor.Stats.Dodge != int16(wantBagBase.Dodge) {
+		t.Fatalf("背包装备清零后基础属性异常: lvl=%d stats=%+v wantDef=%d", bagArmor.EnhanceLevel, bagArmor.Stats, wantBagBase.PhysDef)
+	}
+	wantStorageBase := armorTpl.ComputeStats(config.QualityGood, 0)
+	if storageArmor.EnhanceLevel != 0 || storageArmor.Stats.PhysDef != wantStorageBase.PhysDef {
+		t.Fatalf("仓库装备清零后基础属性异常: lvl=%d stats=%+v wantDef=%d", storageArmor.EnhanceLevel, storageArmor.Stats, wantStorageBase.PhysDef)
+	}
+	if essenceItem.EnhanceLevel != 0 {
+		t.Fatalf("魔精槽物品强化等级应清零: got=%d", essenceItem.EnhanceLevel)
+	}
+}
+
+// TestGemStackMergingUpToMaxStack 验证通过商店或叠加接口连续购入灵石时会合并至既有槽位并在满 99 个后开辟新格
+func TestGemStackMergingUpToMaxStack(t *testing.T) {
+	sess, player, _, _ := newPipeChatSession(t, 9503, 5503, "叠石商客", tw_map.ChanganMapID)
+	player.Wealth.ImmortalCrystals = 10000
+	player.Wealth.SilverCoins = 1000000
+
+	if err := npc.DispatchPurchase(sess, 70026, config.GemSpeedLevel5ID, 30); err != nil {
+		t.Fatalf("首次从仙晶商店购买五等速度石失败: %v", err)
+	}
+	if err := npc.DispatchPurchase(sess, 70012, config.GemSpeedLevel5ID, 40); err != nil {
+		t.Fatalf("从银两杂货商店继续购买五等速度石失败: %v", err)
+	}
+	if err := npc.DispatchPurchase(sess, 70026, config.GemSpeedLevel5ID, 35); err != nil {
+		t.Fatalf("第三次购买溢出 99 上限的五等速度石失败: %v", err)
+	}
+
+	var stacks []int32
+	var totalCount int32
+	for slot := int16(1); slot <= player.Bag.Capacity; slot++ {
+		it := player.Bag.Slots[slot]
+		if it != nil && it.TemplateID == config.GemSpeedLevel5ID {
+			stacks = append(stacks, it.Count)
+			totalCount += it.Count
+			if it.MaxStack != 99 {
+				t.Fatalf("灵石堆叠上限应为 99，实际: %d", it.MaxStack)
+			}
+		}
+	}
+	if totalCount != 105 {
+		t.Fatalf("三次累计购入灵石数量异常: got=%d want=105", totalCount)
+	}
+	if len(stacks) != 2 || stacks[0] != 99 || stacks[1] != 6 {
+		t.Fatalf("灵石应优先填满首格 99 再开第二格 6，实际分组: %v", stacks)
+	}
+}
+
