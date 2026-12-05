@@ -2,6 +2,7 @@ package test
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -421,8 +422,8 @@ func TestChanganCraftMasterNPCAndSQLiteRoundTrip(t *testing.T) {
 		t.Fatalf("点击天工铸造师后打开状态异常: opened=%v menus=%v upperEmpty=%v", openedForm, hasPopupMenus, upperEmptyInjected)
 	}
 	gridCells := strings.Split(bagGridInjected, "_@")
-	if len(gridCells) != 36 || !strings.HasPrefix(gridCells[0], "#1001@3@1@") || !strings.HasPrefix(gridCells[1], "#1600150030@0@1@") || gridCells[2] != "&" {
-		t.Fatalf("下方背包网格未能精确映射实际背包状态与弹出菜单标记: cells[:4]=%v (len=%d)", gridCells[:4], len(gridCells))
+	if len(gridCells) != int(app.DefaultBagCapacity) || !strings.HasPrefix(gridCells[0], "#1001@3@1@") || !strings.HasPrefix(gridCells[1], "#1600150030@0@1@") || gridCells[2] != "&" {
+		t.Fatalf("下方背包网格未能精确映射默认背包容量与弹出菜单标记: cells[:4]=%v (len=%d want=%d)", gridCells[:4], len(gridCells), app.DefaultBagCapacity)
 	}
 
 	assertHasUIInjector := func(stage string, pkts []*protocol.Packet) {
@@ -445,9 +446,38 @@ func TestChanganCraftMasterNPCAndSQLiteRoundTrip(t *testing.T) {
 	emptyCellPkt.AddInt(0)
 	emptyCellPkt.AddInt(0)
 	emptyCellPkt.AddString("")
-	emptyCellPkt.AddInt(35)
+	emptyCellPkt.AddInt(int32(app.DefaultBagCapacity - 1))
 	go session.Dispatch(emptyCellPkt)
 	assertHasUIInjector("点击背包空格子", drainPackets(c2, 200*time.Millisecond))
+
+	// 验证锻造背包中对非装备药品点击“查看”可直接复用背包属性详情逻辑
+	potionInspectPkt := protocol.NewPacket(protocol.OpUIForm)
+	potionInspectPkt.AddShort(2)
+	potionInspectPkt.AddInt(app.ForgeBagGridTable)
+	potionInspectPkt.AddInt(1)
+	potionInspectPkt.AddInt(int32(potion.InstanceID))
+	potionInspectPkt.AddInt(0)
+	potionInspectPkt.AddInt(0)
+	potionInspectPkt.AddInt(2)
+	potionInspectPkt.AddString("")
+	potionInspectPkt.AddInt(0)
+	go session.Dispatch(potionInspectPkt)
+	forgePotionResp := readNextFramedPacket(t, c2, time.Second)
+	if forgePotionResp.OpCode != protocol.OpItemDetail {
+		t.Fatalf("锻造背包查看药品未返回 OpItemDetail (1032)，实际: %d", forgePotionResp.OpCode)
+	}
+	bagDetailReq := protocol.NewPacket(protocol.OpItemDetail)
+	bagDetailReq.AddByte(0)
+	bagDetailReq.AddInt(int32(potion.InstanceID))
+	go session.Dispatch(bagDetailReq)
+	bagPotionResp := readNextFramedPacket(t, c2, time.Second)
+	forgePotionProto, _ := forgePotionResp.GetInteger(1)
+	bagPotionProto, _ := bagPotionResp.GetInteger(1)
+	forgePotionDesc, _ := forgePotionResp.GetString(2)
+	bagPotionDesc, _ := bagPotionResp.GetString(2)
+	if forgePotionProto != bagPotionProto || forgePotionDesc != bagPotionDesc {
+		t.Fatalf("锻造背包查看药品详情与背包不一致: forge=(%d,%q) bag=(%d,%q)", forgePotionProto, forgePotionDesc, bagPotionProto, bagPotionDesc)
+	}
 
 	potionCellPkt := protocol.NewPacket(protocol.OpUIForm)
 	potionCellPkt.AddShort(2)
@@ -711,6 +741,56 @@ func TestChanganCraftMasterNPCAndSQLiteRoundTrip(t *testing.T) {
 	}
 	if !upperCleared {
 		t.Fatalf("点击底部[取下装备]后上方放入框未清空")
+	}
+
+	// 扩容随身背包至最大 54 格并放入 54 号位装备，重开锻造界面应同步扩展为 54 格并正确点击高槽位装备
+	player.Wealth.ImmortalCrystals = 1000
+	for _, wantCap := range []int16{36, 45, 54} {
+		if _, newCap, _, err := player.ExpandBagTab(app.BagTabMain); err != nil || newCap != wantCap {
+			t.Fatalf("扩容随身背包至 %d 格失败: got=%d err=%v", wantCap, newCap, err)
+		}
+	}
+	highSlotItem, err := app.NewEquipmentItemFromTemplate(1600150030, config.QualityGood)
+	if err != nil {
+		t.Fatalf("创建高槽位检验装备失败: %v", err)
+	}
+	player.Bag.Slots[54] = highSlotItem
+	openCh := make(chan bool, 1)
+	go func() {
+		openCh <- session.OpenForgeWorkshop(nil)
+	}()
+	expandedOpenPkts := drainPackets(c2, 250*time.Millisecond)
+	if !<-openCh {
+		t.Fatalf("扩容后重开锻造面板失败")
+	}
+	var expandedGridTxt string
+	for _, p := range expandedOpenPkts {
+		if p.OpCode == protocol.OpUITextInjector {
+			wid, _ := p.GetInteger(1)
+			txt, _ := p.GetString(3)
+			if int32(wid) == app.ForgeBagGridTable {
+				expandedGridTxt = txt
+			}
+		}
+	}
+	expandedCells := strings.Split(expandedGridTxt, "_@")
+	if len(expandedCells) != 54 || !strings.HasPrefix(expandedCells[53], fmt.Sprintf("#%d@0@1@", config.ClientPrototypeID(1600150030, config.QualityGood))) {
+		t.Fatalf("扩容至 54 格后锻造背包网格未能同步扩展或展示第 54 格装备: len=%d last=%q", len(expandedCells), expandedCells[len(expandedCells)-1])
+	}
+	highInspectPkt := protocol.NewPacket(protocol.OpUIForm)
+	highInspectPkt.AddShort(2)
+	highInspectPkt.AddInt(app.ForgeBagGridTable)
+	highInspectPkt.AddInt(1)
+	highInspectPkt.AddInt(int32(highSlotItem.InstanceID))
+	highInspectPkt.AddInt(0)
+	highInspectPkt.AddInt(0)
+	highInspectPkt.AddInt(2)
+	highInspectPkt.AddString("")
+	highInspectPkt.AddInt(53)
+	go session.Dispatch(highInspectPkt)
+	highInspectResp := readNextFramedPacket(t, c2, time.Second)
+	if highInspectResp.OpCode != protocol.OpItemDetail {
+		t.Fatalf("第 54 格装备查看属性未返回 OpItemDetail (1032)，实际: %d", highInspectResp.OpCode)
 	}
 
 	player.RecalculateStats()

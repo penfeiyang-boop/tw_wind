@@ -372,17 +372,25 @@ func TestWuhunPanelLifecycleAndPersistence(t *testing.T) {
 		go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(eb.btnID).AddInt(0))
 		subReplies := drainPackets(c2, 180*time.Millisecond)
 		var subOpened, hasTitle bool
+		var subWidgetCount byte
 		for _, p := range subReplies {
 			if p.OpCode == protocol.OpMapAssets {
 				sc, _ := p.GetInteger(0)
 				zipRaw, ok := p.GetBytes(2)
 				if sc == 44 && ok {
 					subOpened = true
-					uiText := string(app.UnzipStoredBytes(zipRaw))
+					uiData := app.UnzipStoredBytes(zipRaw)
+					if len(uiData) >= 32 {
+						subWidgetCount = uiData[31]
+					}
+					uiText := string(uiData)
 					for _, kw := range forbiddenKeywords {
 						if strings.Contains(uiText, kw) {
 							t.Fatalf("%s 界面泄露了内部策略数值 %q", eb.title, kw)
 						}
+					}
+					if strings.Contains(uiText, "返回武魂") {
+						t.Fatalf("%s 子页不应包含多余底部按键", eb.title)
 					}
 				}
 			}
@@ -394,8 +402,8 @@ func TestWuhunPanelLifecycleAndPersistence(t *testing.T) {
 				}
 			}
 		}
-		if !subOpened || !hasTitle {
-			t.Fatalf("点击 %s (%d) 未能打开说明子页: sub=%v title=%v", eb.title, eb.btnID, subOpened, hasTitle)
+		if !subOpened || !hasTitle || subWidgetCount != 3 {
+			t.Fatalf("点击 %s (%d) 未能打开精简说明子页: sub=%v title=%v widgetCount=%d", eb.title, eb.btnID, subOpened, hasTitle, subWidgetCount)
 		}
 
 		go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.WuhunSoftRight).AddInt(0))
@@ -415,19 +423,27 @@ func TestWuhunPanelLifecycleAndPersistence(t *testing.T) {
 		}
 	}
 
-	// 验证查看属性子页与详情页内的“武魂升级”按钮（menuAction = 2）
+	// 验证查看属性子页仅包含正文与左右软键，返回主界面后通过槽位弹出菜单完成升级
 	detailReplies := dispatchWuhunMenu(4, 2)
 	var detailOpened bool
+	var detailWidgetCount byte
 	for _, p := range detailReplies {
 		if p.OpCode == protocol.OpMapAssets {
 			sc, _ := p.GetInteger(0)
 			zipRaw, ok := p.GetBytes(2)
 			if sc == 44 && ok {
-				uiText := string(app.UnzipStoredBytes(zipRaw))
+				uiData := app.UnzipStoredBytes(zipRaw)
+				if len(uiData) >= 32 {
+					detailWidgetCount = uiData[31]
+				}
+				uiText := string(uiData)
 				for _, kw := range forbiddenKeywords {
 					if strings.Contains(uiText, kw) {
 						t.Fatalf("查看属性详情页泄露了内部策略数值 %q", kw)
 					}
+				}
+				if strings.Contains(uiText, "返回武魂") || strings.Contains(uiText, "武魂升级") {
+					t.Fatalf("查看属性子页不应包含多余底部按键")
 				}
 			}
 		}
@@ -439,18 +455,17 @@ func TestWuhunPanelLifecycleAndPersistence(t *testing.T) {
 			}
 		}
 	}
-	if !detailOpened {
-		t.Fatalf("查看槽位属性详情页未正常打开")
+	if !detailOpened || detailWidgetCount != 3 {
+		t.Fatalf("查看槽位属性详情页未正常打开或控件数异常: opened=%v widgetCount=%d", detailOpened, detailWidgetCount)
 	}
 
-	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.WuhunSubBtnAction).AddInt(0))
+	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.WuhunSoftRight).AddInt(0))
 	_ = drainPackets(c2, 180*time.Millisecond)
+
+	_ = dispatchWuhunMenu(4, 1)
 	if player.Soul.SlotStars[4] != 1 {
-		t.Fatalf("详情页内点击武魂升级应升至 1 级，实际 %d", player.Soul.SlotStars[4])
+		t.Fatalf("返回主界面通过菜单升级槽位 4 应升至 1 级，实际 %d", player.Soul.SlotStars[4])
 	}
-
-	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.WuhunSubBtnBack).AddInt(0))
-	_ = drainPackets(c2, 180*time.Millisecond)
 
 	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.WuhunSoftRight).AddInt(0))
 	closeReplies := drainPackets(c2, 180*time.Millisecond)

@@ -1417,17 +1417,25 @@ func (sb *SparBattle) finishWithOutcome(winnerIdx, fledIdx int, disconnectedName
 		f.session.SyncVitals()
 		f.session.SyncWealth()
 		if disconnectedName != "" && idx == winnerIdx {
-			f.session.SendSystemNotice(fmt.Sprintf("对手【%s】已离开游戏，切磋自动结束，双方状态已恢复。", disconnectedName))
+			msg := fmt.Sprintf("对手【%s】已离开游戏，切磋自动结束，双方状态已恢复。", disconnectedName)
+			f.session.SendSystemNotice(msg)
+			f.session.SendFloatingNotice(msg)
 		} else if fledIdx >= 0 {
 			if idx == fledIdx {
-				f.session.SendSystemNotice(fmt.Sprintf("你已主动撤离与【%s】的切磋，状态已恢复。", opp.name))
+				msg := fmt.Sprintf("你已主动撤离与【%s】的切磋，状态已恢复。", opp.name)
+				f.session.SendSystemNotice(msg)
+				f.session.SendFloatingNotice(msg)
 			} else {
-				f.session.SendSystemNotice(fmt.Sprintf("【%s】在切磋中主动撤退，你获胜了！双方状态已恢复。", opp.name))
+				msg := fmt.Sprintf("【%s】在切磋中主动撤退，你获胜了！双方状态已恢复。", opp.name)
+				f.session.SendSystemNotice(msg)
+				f.session.SendFloatingNotice(msg)
 			}
 		} else if idx == winnerIdx {
 			f.session.SendSystemNotice(fmt.Sprintf("切磋大捷！你成功击败了【%s】，双方气血与状态已恢复。", opp.name))
+			f.session.SendFloatingNotice(fmt.Sprintf("在与%s切磋中,你技高一筹胜出", opp.name))
 		} else {
 			f.session.SendSystemNotice(fmt.Sprintf("切磋惜败：不敌【%s】，已为你自动恢复切磋前全部状态。", opp.name))
+			f.session.SendFloatingNotice(fmt.Sprintf("在与%s切磋中,你技不如人落败", opp.name))
 		}
 		_ = f.session.SavePlayer()
 		f.session.mu.Unlock()
@@ -1435,6 +1443,41 @@ func (sb *SparBattle) finishWithOutcome(winnerIdx, fledIdx int, disconnectedName
 
 	notifyAndSync(0, f0, f1, alive0)
 	notifyAndSync(1, f1, f0, alive1)
+
+	if disconnectedName == "" && fledIdx < 0 && (winnerIdx == 0 || winnerIdx == 1) {
+		winner := sb.fighters[winnerIdx]
+		loser := sb.fighters[1-winnerIdx]
+		if winner != nil && loser != nil {
+			broadcastSparWorldNotice(winner.name, loser.name, s0, s1)
+		}
+	}
+}
+
+// broadcastSparWorldNotice 向全服在线玩家的世界频道下发切磋胜负系统白字播报
+func broadcastSparWorldNotice(winnerName, loserName string, participants ...*GameSession) {
+	msg := fmt.Sprintf("*0经过一番龙争虎斗，玩家%s趁对手破绽一出，攻其不备，将玩家%s击败，大获全胜！", winnerName, loserName)
+	pkt := newChatPacket(chatChannelWorld, "系统", "", msg)
+	delivered := make(map[*GameSession]bool)
+
+	for _, entry := range GlobalSceneHub.ListAllEntries(0) {
+		if entry.session == nil || delivered[entry.session] {
+			continue
+		}
+		if entry.session.shouldReceiveChat(chatChannelWorld, 0) {
+			_ = entry.session.SendPacket(pkt)
+			delivered[entry.session] = true
+		}
+	}
+
+	for _, sess := range participants {
+		if sess == nil || delivered[sess] {
+			continue
+		}
+		if sess.shouldReceiveChat(chatChannelWorld, 0) {
+			_ = sess.SendPacket(pkt)
+			delivered[sess] = true
+		}
+	}
 }
 
 // GetSparFighterVitals 返回当前切磋战场中玩家与对手的实时生命、法力与怒气快照

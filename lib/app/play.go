@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -113,17 +114,26 @@ type GameSession struct {
 	mohunPageOpen           bool
 	mohunTab                int
 	mohunSubView            int
-	mohunSelectedID         int64
-	mohunSelectedEquipped   bool
-	mohunSelectedInHunt     bool
-	mohunSelectedSlot       int
-	mohunHuntTier           int
-	mohunPendingHuntConfirm bool
+	mohunSelectedID          int64
+	mohunSelectedEquipped    bool
+	mohunSelectedInHunt      bool
+	mohunSelectedInExchange  bool
+	mohunSelectedSlot        int
+	mohunHuntTier            int
+	mohunExchangePage        int
+	mohunExchangeSelectedIdx int
+	mohunPendingHuntConfirm  bool
 	mohunPendingHuntTier    int
 	mohunPendingHuntCount   int
 
-	advancedPageOpen bool
-	advancedTab      int
+	advancedPageOpen         bool
+	advancedTab              int
+	seePlayerPageOpen        bool
+	seePlayerTab             int
+	seePlayerSubView         int
+	seePlayerTargetID        int32
+	seePlayerTargetName      string
+	pendingBatchConsumableID int64
 
 	battle                      *BattleSession
 	suppressNextBattleMapReload bool
@@ -295,6 +305,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 
 	case protocol.OpNPCDialog:
 		s.handleNPCDialog(pkt)
+
+	case protocol.OpTaskDialog:
+		s.handleTaskDialog(pkt)
 
 	case protocol.OpShopPacket:
 		s.handleShopPacket(pkt)
@@ -1672,7 +1685,7 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 		}
 		shortDur = int16(cnt)
 		shortMaxDur = int16(maxStack)
-		protoID = config.NormalizeGemTemplateID(item.TemplateID)
+		protoID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
 		if maxStack > 1 {
 			ucMonopoly = 0x80
 		}
@@ -1695,8 +1708,11 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	userRule := int16(0)
 	if !isEquip && item.Type == ItemTypeConsumable {
 		userRule = 3140
+		if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil && spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0) {
+			userRule = 1140
+		}
 	}
-	pkt.AddShort(userRule)                 // 物品使用规则标记（药品需 3140 以允许战内与战外使用）
+	pkt.AddShort(userRule)                 // 物品使用规则标记（红蓝药 3140 战内外通用，修为灵气类 1140 仅战外背包可用）
 	pkt.AddByte(levelByte)                 // 客户端悬浮框展示的装备穿戴等级（无符号字节 0..255）
 	boundByte := int8(0)
 	if item.IsBind {
@@ -2179,34 +2195,160 @@ func (s *GameSession) handleDropBagItem(instanceID int64) {
 	log.Printf("[GameDispatcher] 玩家 %s 丢弃随身背包物品: %s (ID %d)", s.player.Name, droppedItem.Name, droppedItem.InstanceID)
 }
 
-// handleUseConsumableItem 处理客户端在随身背包中使用回血、回蓝消耗品（1009 SubCmd 4/5）
+// handleUseConsumableItem 处理客户端在随身背包中使用回血、回蓝及修为灵气类消耗品（1009 SubCmd 4/5）
 func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 	if s.player == nil {
 		return
 	}
-	item, hpRestored, mpRestored, remaining, gridSlot, err := s.player.UseBagConsumable(instanceID)
-	if err != nil {
-		s.SendSystemNotice(err.Error())
+	if item, _, ok := s.player.FindBagItem(instanceID); ok && item != nil &&
+		item.Type == ItemTypeConsumable && item.Slot == EquipSlotNone &&
+		(item.InstanceID == instanceID || int32(item.InstanceID) == int32(instanceID)) &&
+		config.IsCurrencyConsumable(item.TemplateID) && item.Count > 1 {
+		s.pendingBatchConsumableID = item.InstanceID
+		s.openBatchConsumableDialog(item)
 		return
 	}
-	if remaining == 0 {
+	s.applyBagConsumableUse(instanceID, 1)
+}
+
+func (s *GameSession) sendTaskDialogPacket(usData int16, idxTask int8, ucAction int8, txt string) {
+	pkt := protocol.NewPacket(protocol.OpTaskDialog)
+	pkt.AddShort(0)
+	pkt.AddShort(0)
+	pkt.AddInt(0)
+	pkt.AddShort(usData)
+	pkt.AddByte(idxTask)
+	pkt.AddByte(ucAction)
+	pkt.AddString(txt)
+	_ = s.SendPacket(pkt)
+}
+
+// openBatchConsumableDialog 下发 Form 6 原生输入弹窗（OpCode 2032），供玩家输入或一键全部使用货币型道具
+func (s *GameSession) openBatchConsumableDialog(item *Item) {
+	if s == nil || item == nil {
+		return
+	}
+	unitText := "使用后可直接获得对应属性"
+	if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
+		if spec.GainCultivation > 0 && spec.GainAura > 0 {
+			unitText = fmt.Sprintf("每个增加 %d 点修为、%d 点灵气", spec.GainCultivation, spec.GainAura)
+		} else if spec.GainCultivation > 0 {
+			unitText = fmt.Sprintf("每个增加 %d 点修为", spec.GainCultivation)
+		} else if spec.GainAura > 0 {
+			unitText = fmt.Sprintf("每个增加 %d 点灵气", spec.GainAura)
+		}
+	}
+	prompt := fmt.Sprintf("当前拥有【%s】%d 个（%s）。请输入要使用的数量，或选择全部使用：", item.Name, item.Count, unitText)
+	s.sendTaskDialogPacket(0, 0, 1, prompt)
+	s.sendTaskDialogPacket(4, 0, 3, "")
+	s.sendTaskDialogPacket(0, 1, 2, "确认使用（按输入数量）")
+	s.sendTaskDialogPacket(0, 2, 2, fmt.Sprintf("全部使用（%d 个）", item.Count))
+	s.sendTaskDialogPacket(0, 0, 100, "")
+}
+
+// handleTaskDialog 处理 Form 6 原生输入弹窗的确认提交协议（OpCode 2032）
+func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil || len(pkt.Elements) < 6 {
+		return
+	}
+	idxTaskVal, okTask := pkt.GetInteger(4)
+	ucActionVal, okAction := pkt.GetInteger(5)
+	if !okTask || !okAction || ucActionVal != 101 {
+		return
+	}
+
+	instanceID := s.pendingBatchConsumableID
+	s.pendingBatchConsumableID = 0
+	if instanceID <= 0 {
+		s.SendFloatingNotice("当前没有待确认的使用操作")
+		return
+	}
+
+	item, _, ok := s.player.FindBagItem(instanceID)
+	if !ok || item == nil || item.Type != ItemTypeConsumable || item.Slot != EquipSlotNone ||
+		(item.InstanceID != instanceID && int32(item.InstanceID) != int32(instanceID)) {
+		s.SendFloatingNotice("要使用的物品已不存在")
+		return
+	}
+
+	var qty int32
+	switch idxTaskVal {
+	case 2:
+		qty = item.Count
+	case 1:
+		rawInput, _ := pkt.GetString(6)
+		trimmed := strings.TrimSpace(rawInput)
+		if trimmed == "" {
+			qty = 1
+		} else {
+			n, err := strconv.Atoi(trimmed)
+			if err != nil || n <= 0 {
+				s.SendFloatingNotice("请输入大于 0 的有效使用数量")
+				return
+			}
+			if int32(n) > item.Count {
+				s.SendFloatingNotice(fmt.Sprintf("数量超出持有上限，当前最多可使用 %d 个", item.Count))
+				return
+			}
+			qty = int32(n)
+		}
+	default:
+		return
+	}
+
+	s.applyBagConsumableUse(instanceID, qty)
+}
+
+func (s *GameSession) applyBagConsumableUse(instanceID int64, qty int32) {
+	if s.player == nil {
+		return
+	}
+	res, err := s.player.UseBagConsumableCount(instanceID, qty)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		s.SendFloatingNotice(err.Error())
+		return
+	}
+	if res.Remaining == 0 {
 		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
 		ackPkt.AddShort(3)
-		ackPkt.AddInt(int32(item.InstanceID))
+		ackPkt.AddInt(int32(res.Item.InstanceID))
 		_ = s.SendPacket(ackPkt)
 	} else {
-		s.sendItemSyncPacket(item, 0, gridSlot)
+		s.sendItemSyncPacket(res.Item, 0, res.GridSlot)
 	}
+
+	if res.CultivationGained > 0 || res.AuraGained > 0 {
+		s.sendCharacterAttributesPanel()
+		_ = s.SavePlayer()
+
+		var notice string
+		switch {
+		case res.CultivationGained > 0 && res.AuraGained > 0:
+			notice = fmt.Sprintf("使用 %d 个【%s】，获得 %d 修为、%d 灵气！", res.UsedCount, res.Item.Name, res.CultivationGained, res.AuraGained)
+		case res.CultivationGained > 0:
+			notice = fmt.Sprintf("使用 %d 个【%s】，获得 %d 修为！", res.UsedCount, res.Item.Name, res.CultivationGained)
+		default:
+			notice = fmt.Sprintf("使用 %d 个【%s】，获得 %d 灵气！", res.UsedCount, res.Item.Name, res.AuraGained)
+		}
+		s.SendFloatingNotice(notice)
+		s.SendSystemNotice(notice)
+		return
+	}
+
 	s.SyncVitals()
 	_ = s.SavePlayer()
 
 	switch {
-	case hpRestored > 0 && mpRestored > 0:
-		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点气血、%d 点法力", item.Name, hpRestored, mpRestored))
-	case hpRestored > 0:
-		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点气血", item.Name, hpRestored))
+	case res.HPRestored > 0 && res.MPRestored > 0:
+		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点气血、%d 点法力", res.Item.Name, res.HPRestored, res.MPRestored))
+	case res.HPRestored > 0:
+		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点气血", res.Item.Name, res.HPRestored))
 	default:
-		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点法力", item.Name, mpRestored))
+		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点法力", res.Item.Name, res.MPRestored))
 	}
 }
 

@@ -301,6 +301,7 @@ func (s *GameSession) openSkillPage() {
 	s.mohunPageOpen = false
 	s.mohunSubView = mohunSubViewMain
 	s.advancedPageOpen = false
+	s.seePlayerPageOpen = false
 	s.skillListTab = 0
 	s.skillListPage = 0
 	s.skillPageOpen = true
@@ -867,10 +868,21 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 		if resourceID == MohunFormID || resourceID == MohunFormBase || resourceID == LiemoFormID {
 			s.mohunPageOpen = false
 			s.mohunSubView = mohunSubViewMain
+			s.clearMohunInspectState()
 			return
 		}
 		if resourceID == AdvancedFormID || resourceID == AdvancedFormBase {
 			s.advancedPageOpen = false
+			return
+		}
+		if resourceID == PetMountFormID || resourceID == PetMountFormBase {
+			s.clearPetMountOwnState()
+			return
+		}
+		if resourceID == SeePlayerFormID || resourceID == SeePlayerFormBase {
+			s.seePlayerPageOpen = false
+			s.seePlayerSubView = seePlayerSubViewMain
+			s.clearMohunInspectState()
 			return
 		}
 		s.skillPageOpen = false
@@ -907,22 +919,62 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 		return
 	}
 
-	if isAdvancedFormResource(resourceID) || (s.advancedPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isMohunFormResource(resourceID)) {
+	if resourceID == PetMountMenuResource {
+		tab := petMountTabPetIdx
+		if extra == 2 {
+			tab = petMountTabMountIdx
+		}
+		s.OpenPetMountPanel(tab)
+		return
+	}
+
+	if resourceID == SeePlayerFormBase {
+		targetName := ""
+		if extra == 0 {
+			if len(pkt.Elements) >= 8 {
+				if sName, ok := pkt.GetString(7); ok {
+					targetName = sName
+				}
+			}
+			if targetName == "" {
+				for i := len(pkt.Elements) - 1; i >= 2; i-- {
+					if sName, ok := pkt.GetString(i); ok && sName != "" {
+						targetName = sName
+						break
+					}
+				}
+			}
+		}
+		s.OpenSeePlayerPanel(extra, targetName)
+		return
+	}
+
+	if isSeePlayerFormResource(resourceID) || (s.seePlayerPageOpen && !s.mohunPageOpen && !s.isPetMountOwnOpen() && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isMohunFormResource(resourceID) && !isAdvancedFormResource(resourceID) && !isPetMountFormResource(resourceID)) {
+		s.handleSeePlayerUIForm(pkt, subCmd, resourceID, extra)
+		return
+	}
+
+	if isPetMountFormResource(resourceID) || (s.isPetMountOwnOpen() && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isMohunFormResource(resourceID) && !isAdvancedFormResource(resourceID) && !isSeePlayerFormResource(resourceID)) {
+		s.handlePetMountUIForm(pkt, subCmd, resourceID, extra)
+		return
+	}
+
+	if isAdvancedFormResource(resourceID) || (s.advancedPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isMohunFormResource(resourceID) && !isSeePlayerFormResource(resourceID) && !isPetMountFormResource(resourceID)) {
 		s.handleAdvancedUIForm(subCmd, resourceID)
 		return
 	}
 
-	if isMohunFormResource(resourceID) || (s.mohunPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isAdvancedFormResource(resourceID)) {
+	if isMohunFormResource(resourceID) || (s.mohunPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isWuhunFormResource(resourceID) && !isAdvancedFormResource(resourceID) && !isSeePlayerFormResource(resourceID) && !isPetMountFormResource(resourceID)) {
 		s.handleMohunUIForm(pkt, subCmd, resourceID, extra)
 		return
 	}
 
-	if isWuhunFormResource(resourceID) || (s.wuhunPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isAdvancedFormResource(resourceID)) {
+	if isWuhunFormResource(resourceID) || (s.wuhunPageOpen && !isSkillPageResource(resourceID) && !isForgeFormResource(resourceID) && !isAdvancedFormResource(resourceID) && !isSeePlayerFormResource(resourceID)) {
 		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
 		return
 	}
 
-	if isForgeFormResource(resourceID) || (s.forgePageOpen && !isSkillPageResource(resourceID) && !isAdvancedFormResource(resourceID)) {
+	if isForgeFormResource(resourceID) || (s.forgePageOpen && !isSkillPageResource(resourceID) && !isAdvancedFormResource(resourceID) && !isSeePlayerFormResource(resourceID)) {
 		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 		return
 	}

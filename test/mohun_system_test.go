@@ -2,6 +2,7 @@ package test
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -309,20 +310,20 @@ func TestMohunIconsStatsAndRules(t *testing.T) {
 		t.Fatalf("满级魔魂不应继续消耗经验升级: expPool=%d err=%v", ms.ExpPool, err)
 	}
 
-	// 魔魂精粹仅可买入精品（200）与仙品（400），禁止买入凡品/良品/上品
-	ms.Fragments = 650
+	// 魔魂精粹仅可买入精品（200）与仙品（500），禁止买入凡品/良品/上品
+	ms.Fragments = 750
 	for _, disQ := range []int8{config.QualityCommon, config.QualityGood, config.QualityFine} {
 		if _, _, err := p.ExchangeMohunFromFragments(disQ, 0); err == nil {
 			t.Fatalf("品质 %d 不应允许使用魔魂精粹买入", disQ)
 		}
 	}
 	exExq, cost200, err := p.ExchangeMohunFromFragments(config.QualityExquisite, 1)
-	if err != nil || cost200 != app.MohunExCostExquisite || app.MohunExCostExquisite != 200 || exExq.Quality != config.QualityExquisite || ms.Fragments != 450 {
+	if err != nil || cost200 != app.MohunExCostExquisite || app.MohunExCostExquisite != 200 || exExq.Quality != config.QualityExquisite || ms.Fragments != 550 {
 		t.Fatalf("魔魂精粹买入精品失败: orb=%+v cost=%d frags=%d err=%v", exExq, cost200, ms.Fragments, err)
 	}
-	exImm, cost400, err := p.ExchangeMohunFromFragments(config.QualityImmortal, 2)
-	if err != nil || cost400 != app.MohunExCostImmortal || app.MohunExCostImmortal != 400 || exImm.Quality != config.QualityImmortal || ms.Fragments != 50 {
-		t.Fatalf("魔魂精粹买入仙品失败: orb=%+v cost=%d frags=%d err=%v", exImm, cost400, ms.Fragments, err)
+	exImm, cost500, err := p.ExchangeMohunFromFragments(config.QualityImmortal, 2)
+	if err != nil || cost500 != app.MohunExCostImmortal || app.MohunExCostImmortal != 500 || exImm.Quality != config.QualityImmortal || ms.Fragments != 50 {
+		t.Fatalf("魔魂精粹买入仙品失败: orb=%+v cost=%d frags=%d err=%v", exImm, cost500, ms.Fragments, err)
 	}
 
 	// 背包扩容 8 -> 16 -> 24：消耗仙晶 100 / 200，不扣银两，仙晶不足时拦截
@@ -394,23 +395,46 @@ func TestMohunIconsStatsAndRules(t *testing.T) {
 	if err != nil || cost3 != 30 || tier3Imm == nil || tier3Imm.Quality != config.QualityImmortal {
 		t.Fatalf("猎魔档位3抽中仙品异常: orb=%+v cost=%d err=%v", tier3Imm, cost3, err)
 	}
-	if p.Wealth.ImmortalCrystals != crystalsBefore-125 || ms.Fragments != fragsBefore+5 || len(ms.Bag) != 0 || len(ms.HuntBag) != 7 {
-		t.Fatalf("猎魔入临时背包与扣费异常: crystals=%d(want %d) frags=%d(want %d) bag=%d huntBag=%d",
-			p.Wealth.ImmortalCrystals, crystalsBefore-125, ms.Fragments, fragsBefore+5, len(ms.Bag), len(ms.HuntBag))
+	if p.Wealth.ImmortalCrystals != crystalsBefore-125 || ms.Fragments != fragsBefore || ms.HuntFragments != 5 || len(ms.Bag) != 0 || len(ms.HuntBag) != 7 {
+		t.Fatalf("猎魔碎片与魔魂均应暂存猎魔背包且不直接进主背包: crystals=%d(want %d) mainFrags=%d(want %d) huntFrags=%d bag=%d huntBag=%d",
+			p.Wealth.ImmortalCrystals, crystalsBefore-125, ms.Fragments, fragsBefore, ms.HuntFragments, len(ms.Bag), len(ms.HuntBag))
 	}
 
-	// 验证单个提取、单个卖出与临时背包全部卖出低阶
+	// 验证单个提取、单个卖出（碎片留猎魔背包）、两段式全部卖出与手动提取碎片
 	if _, err := p.ExtractMohunFromHuntBag(tier0MaxOrb.InstanceID); err != nil || len(ms.Bag) != 1 || len(ms.HuntBag) != 6 {
 		t.Fatalf("单个提取到主背包失败: bag=%d huntBag=%d err=%v", len(ms.Bag), len(ms.HuntBag), err)
 	}
 	expPreHuntSell := ms.ExpPool
-	if _, gotExp, gotFrags, err := p.SellMohunFromHuntBag(tier2Imm.InstanceID); err != nil || gotExp != 500 || gotFrags != 20 || ms.ExpPool != expPreHuntSell+500 {
-		t.Fatalf("临时背包单卖仙品结算异常: exp=%d frags=%d pool=%d err=%v", gotExp, gotFrags, ms.ExpPool, err)
+	huntFragsPreSell := ms.HuntFragments
+	if _, gotExp, gotFrags, err := p.SellMohunFromHuntBag(tier2Imm.InstanceID); err != nil || gotExp != 500 || gotFrags != 20 || ms.ExpPool != expPreHuntSell+500 || ms.Fragments != fragsBefore || ms.HuntFragments != huntFragsPreSell+20 {
+		t.Fatalf("临时背包单卖仙品应将碎片存入猎魔背包而非主背包: exp=%d frags=%d mainFrags=%d huntFrags=%d err=%v",
+			gotExp, gotFrags, ms.Fragments, ms.HuntFragments, err)
 	}
 	ms.HuntBag = append(ms.HuntBag, app.NewMohunOrb(2, config.QualityFine))
-	if soldLow, lowExp := p.SellAllLowQualityHuntBag(); soldLow != 2 || lowExp != 625 || len(ms.HuntBag) != 4 {
-		t.Fatalf("临时背包全部卖出仅应卖出经验丹与上品及以下魔魂（保留精品与仙品）: sold=%d exp=%d remain=%d", soldLow, lowExp, len(ms.HuntBag))
+	// 第一段全部卖出：仅卖出经验丹与上品及以下，保留 3 精品 + 1 仙品
+	if soldLow, lowExp, lowFrags, soldExq := p.SellAllHuntBag(); soldLow != 2 || lowExp != 625 || lowFrags != 0 || soldExq || len(ms.HuntBag) != 4 {
+		t.Fatalf("第一段全部卖出仅应卖出经验丹与上品及以下: sold=%d exp=%d frags=%d exq=%v remain=%d",
+			soldLow, lowExp, lowFrags, soldExq, len(ms.HuntBag))
 	}
+	// 第二段全部卖出：无上品及以下时卖出全部 3 颗精品并保留仙品，产生经验 750 与碎片 15 进入猎魔背包
+	expPreExqSell := ms.ExpPool
+	huntFragsPreExq := ms.HuntFragments
+	if soldExqCnt, exqExp, exqFrags, soldExq := p.SellAllHuntBag(); soldExqCnt != 3 || exqExp != 750 || exqFrags != 15 || !soldExq || len(ms.HuntBag) != 1 || ms.HuntBag[0].Quality != config.QualityImmortal || ms.ExpPool != expPreExqSell+750 || ms.HuntFragments != huntFragsPreExq+15 || ms.Fragments != fragsBefore {
+		t.Fatalf("第二段全部卖出应卖出全部精品保留仙品且碎片留猎魔背包: sold=%d exp=%d frags=%d exq=%v remain=%d huntFrags=%d mainFrags=%d",
+			soldExqCnt, exqExp, exqFrags, soldExq, len(ms.HuntBag), ms.HuntFragments, ms.Fragments)
+	}
+	// 第三次点击全部卖出：仅剩仙品时不再卖出任何魔魂
+	if soldNone, _, _, _ := p.SellAllHuntBag(); soldNone != 0 || len(ms.HuntBag) != 1 {
+		t.Fatalf("仅剩仙品时全部卖出不应再卖出: sold=%d remain=%d", soldNone, len(ms.HuntBag))
+	}
+
+	// 验证手动提取猎魔背包碎片后主背包碎片才增加
+	takenFrags, err := p.ExtractHuntFragments(ms.HuntFragments)
+	if err != nil || takenFrags != 40 || ms.HuntFragments != 0 || ms.Fragments != fragsBefore+40 {
+		t.Fatalf("手动提取猎魔碎片失败: taken=%d huntFrags=%d mainFrags=%d err=%v", takenFrags, ms.HuntFragments, ms.Fragments, err)
+	}
+	// 为高品阶优先批量提取测试补充 1 颗精品（使临时背包具备多品阶候选）
+	ms.HuntBag = append(ms.HuntBag, app.NewMohunOrb(3, config.QualityExquisite))
 
 	// 验证 10 连抽、仙晶不足截断及高品阶优先批量提取
 	p.Wealth.ImmortalCrystals = 500
@@ -525,8 +549,10 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 			fid, _ := p.GetInteger(1)
 			if sc == 1 && int32(fid) == app.MohunFormID {
 				hasFormOpen = true
-				spec, _ := p.GetString(3)
-				if spec == "装备/卸下@1_升级@2_查看属性@3_卖出@4" {
+				menuCnt, _ := p.GetInteger(2)
+				bagSpec, _ := p.GetString(3)
+				eqSpec, _ := p.GetString(4)
+				if menuCnt == 2 && bagSpec == "查看@3_装备@1_升级@2_卖出@4" && eqSpec == "查看@3_卸下@1_升级@2_卖出@4" {
 					hasPopupSpec = true
 				}
 			}
@@ -602,32 +628,58 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunTabPlayer).AddInt(0))
 	_ = drainPackets(c2, 180*time.Millisecond)
 
-	// 补充精粹至 250 后点击“碎片兑换” -> 点击“买入精品”（200精粹），余 50 精粹占第0格、新魔魂占第1格，随后佩戴
+	// 补充精粹至 250 后点击“碎片兑换” -> 翻页到第 2 页（首条即 index=11 精品“蚩尤之魂”）触发买入 action=2（200 精粹），余 50 精粹占第 0 格、新魔魂占第 1 格，随后佩戴
 	ms.Fragments = 250
 	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunBtnExchange).AddInt(0))
 	exPageReplies := drainPackets(c2, 180*time.Millisecond)
 	var exOpened bool
+	var page1TableText, exPopupSpec string
 	for _, p := range exPageReplies {
+		if p.OpCode == protocol.OpUIForm {
+			if sc, _ := p.GetInteger(0); sc == 1 {
+				exPopupSpec, _ = p.GetString(3)
+			}
+		}
 		if p.OpCode == protocol.OpUITextInjector {
-			if wid, _ := p.GetInteger(1); int32(wid) == app.MohunFormBase {
-				if txt, _ := p.GetString(3); strings.Contains(txt, "碎片兑换") {
-					exOpened = true
-				}
+			wid, _ := p.GetInteger(1)
+			txt, _ := p.GetString(3)
+			if int32(wid) == app.MohunFormBase && strings.Contains(txt, "碎片兑换") && strings.Contains(txt, "1/3") {
+				exOpened = true
+			}
+			if int32(wid) == app.MohunExTable {
+				page1TableText = txt
 			}
 		}
 	}
-	if !exOpened {
-		t.Fatalf("点击碎片兑换未打开兑换子页")
+	if !exOpened || exPopupSpec != "查看@1_买入@2" || len(strings.Split(page1TableText, "_@")) != app.MohunExPageSize*app.MohunExTableCols {
+		t.Fatalf("点击碎片兑换未打开四列列表页: opened=%v popup=%q cells=%d(%q)", exOpened, exPopupSpec, len(strings.Split(page1TableText, "_@")), page1TableText)
 	}
 
-	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSubBtnA).AddInt(0))
+	dispatchExRowAction := func(rowIdx int, token int64, action int32) []*protocol.Packet {
+		pkt := protocol.NewPacket(protocol.OpUIForm).
+			AddShort(2).
+			AddInt(app.MohunExTable).
+			AddInt(0).
+			AddInt(int32(token)).
+			AddInt(0).
+			AddInt(0).
+			AddInt(action).
+			AddString("").
+			AddInt(int32(rowIdx * app.MohunExTableCols))
+		go session.Dispatch(pkt)
+		return drainPackets(c2, 180*time.Millisecond)
+	}
+
+	// 翻至第 2 页再选第 4 行（catalogIdx = 11 精品“蚩尤之魂”）触发 action=2 买入
+	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunExPageNext).AddInt(0))
 	_ = drainPackets(c2, 180*time.Millisecond)
-	if len(ms.Bag) != 1 || ms.Fragments != 50 || ms.Bag[0].Quality != config.QualityExquisite {
-		t.Fatalf("魔魂精粹买入精品失败: bag=%+v frags=%d", ms.Bag, ms.Fragments)
+	_ = dispatchExRowAction(3, 12, 2)
+	if len(ms.Bag) != 1 || ms.Fragments != 50 || ms.Bag[0].Quality != config.QualityExquisite || ms.Bag[0].KindID != 1 {
+		t.Fatalf("魔魂碎片指定买入精品失败: bag=%+v frags=%d", ms.Bag, ms.Fragments)
 	}
 	exOrb := ms.Bag[0]
 
-	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSubBtnBack).AddInt(0))
+	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSoftRight).AddInt(0))
 	_ = drainPackets(c2, 180*time.Millisecond)
 
 	// 在魔魂背包第 1 格（index=1，第0格为 50 精粹）触发弹出菜单 action=1 佩戴魔魂
@@ -669,11 +721,11 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(refreshedEquipText, "@0@0@") {
-		t.Fatalf("已佩戴魔魂图标不应显示等级角标: %q", refreshedEquipText)
+	if !strings.Contains(refreshedEquipText, "@0@1@") {
+		t.Fatalf("已佩戴魔魂图标应隐藏等级角标并绑定卸下菜单编号1: %q", refreshedEquipText)
 	}
 	if !strings.Contains(refreshedBagText, "@0@0@") {
-		t.Fatalf("背包魔魂图标不应显示等级角标: %q", refreshedBagText)
+		t.Fatalf("背包魔魂图标应隐藏等级角标并绑定装备菜单编号0: %q", refreshedBagText)
 	}
 	fragsPreMenuSell := ms.Fragments
 	expPreMenuSell := ms.ExpPool
@@ -683,9 +735,10 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 			expPreMenuSell, ms.ExpPool, fragsPreMenuSell, ms.Fragments, ms.Bag)
 	}
 
-	// 查看已佩戴槽位 0 属性子页并在详情内点击卸下、再重新佩戴
+	// 查看已佩戴槽位 0 属性子页，校验无底部丑按键，然后通过右下角返回与弹出菜单完成卸下及重新佩戴
 	detailReplies := dispatchTableAction(app.MohunEquipTable, 0, exOrb.InstanceID, 3)
 	var detailTitle, detailUI string
+	var detailWidgetCount byte
 	for _, p := range detailReplies {
 		if p.OpCode == protocol.OpUITextInjector {
 			if wid, _ := p.GetInteger(1); int32(wid) == app.MohunFormBase {
@@ -694,34 +747,37 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 		}
 		if p.OpCode == protocol.OpMapAssets && len(p.Elements) >= 3 {
 			if subCmd, _ := p.GetByte(0); subCmd == 44 {
-				if uiBytes, ok := p.GetBytes(2); ok {
-					detailUI = string(uiBytes)
+				if zipRaw, ok := p.GetBytes(2); ok {
+					uiData := app.UnzipStoredBytes(zipRaw)
+					if len(uiData) >= 32 {
+						detailWidgetCount = uiData[31]
+					}
+					detailUI = string(uiData)
 				}
 			}
 		}
 	}
-	if !strings.Contains(detailTitle, "魔魂属性") {
-		t.Fatalf("查看魔魂属性详情页未正常打开: %q", detailTitle)
+	if !strings.Contains(detailTitle, "魔魂属性") || detailWidgetCount != 3 {
+		t.Fatalf("魔魂属性详情页应仅包含富文本与软键共 3 个控件: title=%q widgetCount=%d", detailTitle, detailWidgetCount)
 	}
 	for _, wantField := range []string{"魔魂名称：", "属性加成：", "升级所需经验：", "当前等级："} {
 		if !strings.Contains(detailUI, wantField) {
 			t.Fatalf("魔魂属性详情页缺少预期字段 %q", wantField)
 		}
 	}
-	for _, bannedField := range []string{"持有魔魂经验", "卖出可得", "当前状态", "（", "）"} {
+	for _, bannedField := range []string{"持有魔魂经验", "卖出可得", "当前状态", "（", "）", "装备魔魂", "卸下魔魂", "升级魔魂", "返回魔魂"} {
 		if strings.Contains(detailUI, bannedField) {
-			t.Fatalf("魔魂属性详情页不应包含字段 %q", bannedField)
+			t.Fatalf("魔魂属性详情页不应包含字段或底部按键 %q", bannedField)
 		}
 	}
 
-	// 点击详情页“卸下魔魂”（BtnA）再点击“返回魔魂”
-	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSubBtnA).AddInt(0))
+	// 按右下角返回主界面后，通过佩戴栏弹出菜单 action=1 卸下魔魂
+	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSoftRight).AddInt(0))
 	_ = drainPackets(c2, 180*time.Millisecond)
+	_ = dispatchTableAction(app.MohunEquipTable, 0, exOrb.InstanceID, 1)
 	if ms.Equipped[0] != nil || len(ms.Bag) != 1 {
-		t.Fatalf("详情页卸下魔魂失败: eq=%+v bag=%+v", ms.Equipped[0], ms.Bag)
+		t.Fatalf("佩戴栏菜单卸下魔魂失败: eq=%+v bag=%+v", ms.Equipped[0], ms.Bag)
 	}
-	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSubBtnBack).AddInt(0))
-	_ = drainPackets(c2, 180*time.Millisecond)
 
 	// 重新佩戴（当前精粹保持 50 仅占第 0 格，故该魔魂位于背包 index=1）
 	_ = dispatchTableAction(app.MohunBagTable, 1, exOrb.InstanceID, 1)
@@ -729,12 +785,17 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 		t.Fatalf("重新佩戴魔魂失败")
 	}
 
-	// 验证菜单 361000 打开【猎魔】显示 48 格临时背包、选档高亮通宝且不扣费、通宝直扣与仙晶抵扣确认弹窗
+	// 验证菜单 361000 打开【猎魔】显示 48 格临时背包与新弹出菜单“查看@3_提取@1_卖出@4”、选档高亮通宝且不扣费、通宝直扣与仙晶抵扣确认弹窗
 	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.LiemoMenuResource).AddInt(0))
 	huntPageReplies := drainPackets(c2, 180*time.Millisecond)
-	var huntTitle, huntTableText string
+	var huntTitle, huntTableText, huntPopupSpec string
 	var hasHuntForm bool
 	for _, p := range huntPageReplies {
+		if p.OpCode == protocol.OpUIForm {
+			if sc, _ := p.GetInteger(0); sc == 1 {
+				huntPopupSpec, _ = p.GetString(3)
+			}
+		}
 		if p.OpCode == protocol.OpUITextInjector {
 			wid, _ := p.GetInteger(1)
 			txt, _ := p.GetString(3)
@@ -751,8 +812,8 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 			hasHuntForm = true
 		}
 	}
-	if !hasHuntForm || !strings.Contains(huntTitle, "猎魔") || len(strings.Split(huntTableText, "_@")) != app.MohunHuntBagCapacity {
-		t.Fatalf("菜单 361000 打开猎魔界面异常: hasForm=%v title=%q huntCells=%d", hasHuntForm, huntTitle, len(strings.Split(huntTableText, "_@")))
+	if !hasHuntForm || !strings.Contains(huntTitle, "猎魔") || huntPopupSpec != "查看@3_提取@1_卖出@4" || len(strings.Split(huntTableText, "_@")) != app.MohunHuntBagCapacity {
+		t.Fatalf("菜单 361000 打开猎魔界面异常: hasForm=%v title=%q popup=%q huntCells=%d", hasHuntForm, huntTitle, huntPopupSpec, len(strings.Split(huntTableText, "_@")))
 	}
 
 	// 点击首档猎手头像仅切换选中档位，高亮 [5通宝] 且不扣通宝与仙晶
@@ -844,24 +905,49 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 		t.Fatalf("确认仙晶抵扣后应扣 300 仙晶并刷新表格: refreshed=%v crystals=%d(want %d)", refreshedTable, player.Wealth.ImmortalCrystals, crystalsBeforeHunt-300)
 	}
 
-	// 注入确定性经验丹与仙品魔魂，验证界面点击【全部卖出】与【提取到主背包】
-	ms.HuntBag = append(ms.HuntBag, app.NewMohunExpPill(), app.NewMohunOrb(1, config.QualityImmortal))
+	// 注入确定性经验丹、精品与仙品魔魂，验证界面两段【全部卖出】、碎片留存在猎魔背包格子及手动【提取到主背包】
+	ms.HuntBag = []*app.MohunOrb{app.NewMohunExpPill(), app.NewMohunOrb(3, config.QualityExquisite), app.NewMohunOrb(1, config.QualityImmortal)}
+	ms.HuntFragments = 0
+	fragsPreHuntSell := ms.Fragments
 	expPreHuntSellAll := ms.ExpPool
 	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunHuntBtnSellAll).AddInt(0))
 	_ = drainPackets(c2, 180*time.Millisecond)
-	if ms.ExpPool < expPreHuntSellAll+500 {
-		t.Fatalf("猎魔界面点击全部卖出未结算经验丹与低阶魔魂: before=%d after=%d", expPreHuntSellAll, ms.ExpPool)
+	if ms.ExpPool != expPreHuntSellAll+500 || len(ms.HuntBag) != 2 || ms.Fragments != fragsPreHuntSell {
+		t.Fatalf("第一段全部卖出未保留精品/仙品: exp=%d->%d huntBag=%d mainFrags=%d", expPreHuntSellAll, ms.ExpPool, len(ms.HuntBag), ms.Fragments)
 	}
 
+	// 再次点击全部卖出（此时无上品及以下）：直接卖出精品并把 5 碎片留存到猎魔临时背包展示，仍保留仙品
+	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunHuntBtnSellAll).AddInt(0))
+	exqSellReplies := drainPackets(c2, 180*time.Millisecond)
+	var huntFragCellText string
+	for _, p := range exqSellReplies {
+		if p.OpCode == protocol.OpUITextInjector {
+			if wid, _ := p.GetInteger(1); int32(wid) == app.MohunHuntTable {
+				huntFragCellText, _ = p.GetString(3)
+			}
+		}
+	}
+	if len(ms.HuntBag) != 1 || ms.HuntBag[0].Quality != config.QualityImmortal || ms.HuntFragments != 5 || ms.Fragments != fragsPreHuntSell || !strings.Contains(huntFragCellText, "@5@0@-1") {
+		t.Fatalf("第二段全部卖出应保留仙品且将 5 碎片留在猎魔背包中显示: huntBag=%d huntFrags=%d mainFrags=%d table=%q",
+			len(ms.HuntBag), ms.HuntFragments, ms.Fragments, huntFragCellText)
+	}
+
+	// 先通过弹出菜单对猎魔背包第 0 格碎片执行提取（action=1）验证单独提取碎片进主背包，再补 7 个碎片测试全部提取
+	_ = dispatchTableAction(app.MohunHuntTable, 0, -1, 1)
+	if ms.HuntFragments != 0 || ms.Fragments != fragsPreHuntSell+5 {
+		t.Fatalf("猎魔格子单独提取碎片失败: huntFrags=%d mainFrags=%d(want %d)", ms.HuntFragments, ms.Fragments, fragsPreHuntSell+5)
+	}
+	ms.HuntFragments = 7
 	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunHuntBtnExtract).AddInt(0))
 	_ = drainPackets(c2, 180*time.Millisecond)
-	if len(ms.Bag) == 0 {
-		t.Fatalf("点击提取到主背包未将魔魂转入主背包")
+	if len(ms.Bag) == 0 || ms.HuntFragments != 0 || ms.Fragments != fragsPreHuntSell+12 {
+		t.Fatalf("点击提取到主背包未同步提取魔魂与暂存碎片: bag=%d huntFrags=%d mainFrags=%d", len(ms.Bag), ms.HuntFragments, ms.Fragments)
 	}
-	// 清空主背包占用后预留 1 颗临时背包魔魂用于后续存档还原校验
+	// 清空主背包占用后预留 1 颗临时背包魔魂与暂存碎片用于后续存档还原校验
 	ms.Bag = nil
 	savedHuntOrb := app.NewMohunOrb(5, config.QualityImmortal)
 	ms.HuntBag = []*app.MohunOrb{savedHuntOrb}
+	ms.HuntFragments = 19
 	player.AddTongBao(77)
 
 	go session.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSoftRight).AddInt(0))
@@ -923,10 +1009,249 @@ func TestMohunPanelLifecycleHuntAndPersistence(t *testing.T) {
 		t.Fatalf("读档后扩容次数、魔魂经验或战斗属性不一致: expand=%d expPool=%d(%d) wantStats=%+v gotStats=%+v",
 			restored.Mohun.ExpandCount, restored.Mohun.ExpPool, ms.ExpPool, wantStats, restored.TotalStats)
 	}
-	if len(restored.Mohun.HuntBag) != 1 || restored.Mohun.HuntBag[0].InstanceID != savedHuntOrb.InstanceID {
-		t.Fatalf("读档后猎魔临时背包数据丢失: huntBag=%+v", restored.Mohun.HuntBag)
+	if len(restored.Mohun.HuntBag) != 1 || restored.Mohun.HuntBag[0].InstanceID != savedHuntOrb.InstanceID || restored.Mohun.HuntFragments != 19 {
+		t.Fatalf("读档后猎魔临时背包或暂存碎片数据丢失: huntBag=%+v huntFrags=%d", restored.Mohun.HuntBag, restored.Mohun.HuntFragments)
 	}
 	if restored.Wealth.TongBao != 77 {
 		t.Fatalf("读档后通宝余额丢失: got=%d want=77", restored.Wealth.TongBao)
+	}
+}
+
+// TestMohunExchangeCatalogFullbagAndExpPill 验证碎片占满/溢出背包仍可正常兑换，并测试 4 列流光列表、500 仙品定价与无按钮详情页
+func TestMohunExchangeCatalogFullbagAndExpPill(t *testing.T) {
+	catalog := app.MohunExchangeCatalog()
+	if len(catalog) != 23 || app.MohunExPageSize != 8 || app.MohunExchangeTotalPages() != 3 {
+		t.Fatalf("魔魂兑换图鉴目录总数或页数异常: len=%d pageSize=%d pages=%d", len(catalog), app.MohunExPageSize, app.MohunExchangeTotalPages())
+	}
+	if app.MohunExCostImmortal != 500 {
+		t.Fatalf("仙品魔魂兑换定价应为 500 碎片: got=%d", app.MohunExCostImmortal)
+	}
+	for i := 0; i < 11; i++ {
+		if catalog[i].Quality != config.QualityImmortal || catalog[i].Cost != app.MohunExCostImmortal || catalog[i].IsExpPill {
+			t.Fatalf("第 %d 项应为 500 碎片仙品魔魂: %+v", i, catalog[i])
+		}
+	}
+	for i := 11; i < 22; i++ {
+		if catalog[i].Quality != config.QualityExquisite || catalog[i].Cost != app.MohunExCostExquisite || catalog[i].IsExpPill {
+			t.Fatalf("第 %d 项应为 200 碎片精品魔魂: %+v", i, catalog[i])
+		}
+	}
+	if !catalog[22].IsExpPill || catalog[22].Cost != app.MohunExCostExpPill || catalog[22].Name != "魔魂经验丹" {
+		t.Fatalf("第 22 项应为 50 碎片魔魂经验丹: %+v", catalog[22])
+	}
+
+	// 场景：8 格背包被 1200 碎片（13 个碎片堆叠格）挤满并溢出时，仍可直接扣除 500 碎片兑换仙品魔魂并显示在主背包中
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	p := app.NewPlayer(c1, 9010, 0, 9010, "碎片满包测试", 41, 1, 100411)
+	ms := p.EnsureMohun()
+	ms.Fragments = 1200
+	orbImm, costImm, err := p.ExchangeMohunFromFragments(config.QualityImmortal, 4)
+	if err != nil || costImm != 500 || ms.Fragments != 700 || len(ms.Bag) != 1 || orbImm.Name != "神农之魂" {
+		t.Fatalf("碎片溢出 8 格时兑换仙品失败: orb=%+v cost=%d frags=%d bag=%d err=%v", orbImm, costImm, ms.Fragments, len(ms.Bag), err)
+	}
+
+	// 8 格背包内含 580 碎片（6 格）与 2 颗魔魂（共 8/8 满格）时，可先扣 50 碎片兑换经验丹（5 格 + 3 实体 = 8 格）
+	ms.Fragments = 580
+	ms.Bag = []*app.MohunOrb{app.NewMohunOrb(1, config.QualityImmortal), app.NewMohunOrb(2, config.QualityImmortal)}
+	pill, costPill, err := p.ExchangeMohunExpPillFromFragments()
+	if err != nil || costPill != 50 || ms.Fragments != 530 || len(ms.Bag) != 3 || !pill.IsExpPill() {
+		t.Fatalf("碎片占满 8/8 格时兑换魔魂经验丹失败: pill=%+v cost=%d frags=%d bag=%d err=%v", pill, costPill, ms.Fragments, len(ms.Bag), err)
+	}
+
+	// 若背包被 8 个真实魔魂/经验丹占满，则拒绝兑换且不扣除碎片
+	for len(ms.Bag) < 8 {
+		ms.Bag = append(ms.Bag, app.NewMohunOrb(3, config.QualityExquisite))
+	}
+	ms.Fragments = 500
+	if _, _, err := p.ExchangeMohunFromFragments(config.QualityImmortal, 0); err == nil || ms.Fragments != 500 || len(ms.Bag) != 8 {
+		t.Fatalf("8 个魔魂实体占满背包时应当拒绝兑换且不扣碎片: frags=%d bag=%d err=%v", ms.Fragments, len(ms.Bag), err)
+	}
+
+	// 验证四列流光兑换列表：首列仙品品质旋转光环、整行选中标记（260=1, 9=0）、翻页（1/3->2/3->3/3->2/3）、无按钮查看与行菜单买入
+	sess := app.NewGameSession(c1)
+	sess.SetPlayerForTest(p)
+	sess.SetStageForTest(app.StageInWorld)
+	ms.Fragments = 1300
+	ms.Bag = nil
+
+	go sess.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunBtnExchange).AddInt(0))
+	openExReplies := drainPackets(c2, 180*time.Millisecond)
+	var sawChromeP1, sawTableP1, sawRowMode, sawClearCellMode bool
+	wantImmIcon := fmt.Sprintf("#%d@0@0@1", uint32(catalog[0].ProtoID))
+	for _, rp := range openExReplies {
+		switch rp.OpCode {
+		case protocol.OpUITextInjector:
+			wid, _ := rp.GetInteger(1)
+			txt, _ := rp.GetString(3)
+			if int32(wid) == app.MohunFormBase && txt == "碎片兑换_@操作_@返回_@1/3" {
+				sawChromeP1 = true
+			}
+			if int32(wid) == app.MohunExTable {
+				exCells := strings.Split(txt, "_@")
+				if len(exCells) == app.MohunExPageSize*app.MohunExTableCols &&
+					exCells[0] == wantImmIcon &&
+					exCells[1] == "5蚩尤之魂@0@1" &&
+					exCells[2] == "5物攻+200@0@1" &&
+					exCells[3] == "5500@0@1" {
+					sawTableP1 = true
+				}
+			}
+		case protocol.OpUIForm:
+			if sc, _ := rp.GetInteger(0); sc == 2 {
+				flagCnt, _ := rp.GetInteger(5)
+				for idx := 0; idx < int(flagCnt); idx++ {
+					w, _ := rp.GetInteger(6 + idx*3)
+					bit, _ := rp.GetInteger(7 + idx*3)
+					on, _ := rp.GetInteger(8 + idx*3)
+					if int32(w) == app.MohunExTable {
+						if bit == 260 && on == 1 {
+							sawRowMode = true
+						}
+						if bit == 9 && on == 0 {
+							sawClearCellMode = true
+						}
+					}
+				}
+			}
+		}
+	}
+	if !sawChromeP1 || !sawTableP1 || !sawRowMode || !sawClearCellMode {
+		t.Fatalf("碎片兑换第 1 页四列流光列表下发异常: chrome=%v table=%v rowMode=%v clearCell=%v",
+			sawChromeP1, sawTableP1, sawRowMode, sawClearCellMode)
+	}
+
+	clickRow := func(rowIdx int, token int32, action int32) []*protocol.Packet {
+		pkt := protocol.NewPacket(protocol.OpUIForm).
+			AddShort(2).
+			AddInt(app.MohunExTable).
+			AddInt(0).
+			AddInt(token).
+			AddInt(0).
+			AddInt(0).
+			AddInt(action).
+			AddString("").
+			AddInt(int32(rowIdx * app.MohunExTableCols))
+		go sess.Dispatch(pkt)
+		return drainPackets(c2, 180*time.Millisecond)
+	}
+
+	// 点击第 1 页第 1 行“查看”(action=1) 进入无底部按钮的精简详情并按右下角返回第 1 页，再通过菜单“买入”(action=2) 兑换仙品“蚩尤之魂”
+	detailReplies := clickRow(0, 1, 1)
+	var detailUI string
+	var detailWidgetCount byte
+	for _, rp := range detailReplies {
+		if rp.OpCode == protocol.OpMapAssets && len(rp.Elements) >= 3 {
+			if zipRaw, ok := rp.GetBytes(2); ok {
+				uiData := app.UnzipStoredBytes(zipRaw)
+				if len(uiData) >= 32 {
+					detailWidgetCount = uiData[31]
+				}
+				detailUI = string(uiData)
+			}
+		}
+	}
+	if detailWidgetCount != 3 || !strings.Contains(detailUI, "蚩尤之魂") || !strings.Contains(detailUI, "500 碎片") || strings.Contains(detailUI, "买入") || strings.Contains(detailUI, "返回魔魂") {
+		t.Fatalf("兑换查看页应无底部按钮且标价 500 碎片: widgetCount=%d ui=%q", detailWidgetCount, detailUI)
+	}
+
+	go sess.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSoftRight).AddInt(0))
+	_ = drainPackets(c2, 180*time.Millisecond)
+
+	_ = clickRow(0, 1, 2)
+	if len(ms.Bag) != 1 || ms.Bag[0].KindID != 1 || ms.Bag[0].Quality != config.QualityImmortal || ms.Fragments != 800 {
+		t.Fatalf("第1页行菜单买入仙品蚩尤之魂（500碎片）失败: bag=%+v frags=%d", ms.Bag, ms.Fragments)
+	}
+
+	// 翻到第 2 页（精品魔魂）并买入第 5 行（index=12 轩辕之魂精品）
+	go sess.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunExPageNext).AddInt(0))
+	nextReplies := drainPackets(c2, 180*time.Millisecond)
+	var sawChromeP2 bool
+	for _, rp := range nextReplies {
+		if rp.OpCode == protocol.OpUITextInjector {
+			if wid, _ := rp.GetInteger(1); int32(wid) == app.MohunFormBase {
+				if txt, _ := rp.GetString(3); txt == "碎片兑换_@操作_@返回_@2/3" {
+					sawChromeP2 = true
+				}
+			}
+		}
+	}
+	if !sawChromeP2 {
+		t.Fatalf("点击下一页未切换至 2/3")
+	}
+
+	_ = clickRow(4, 13, 2)
+	if len(ms.Bag) != 2 || ms.Bag[1].KindID != 2 || ms.Bag[1].Quality != config.QualityExquisite || ms.Fragments != 600 {
+		t.Fatalf("第2页行菜单买入轩辕之魂（精品）失败: bag=%+v frags=%d", ms.Bag, ms.Fragments)
+	}
+
+	// 翻到第 3 页（共 7 行即 28 格，末条第 7 行 index=22 魔魂经验丹），验证“上一页”与买入经验丹（50 碎片）
+	go sess.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunExPageNext).AddInt(0))
+	p3Replies := drainPackets(c2, 180*time.Millisecond)
+	var sawChromeP3, sawPillRow bool
+	for _, rp := range p3Replies {
+		if rp.OpCode == protocol.OpUITextInjector {
+			wid, _ := rp.GetInteger(1)
+			txt, _ := rp.GetString(3)
+			if int32(wid) == app.MohunFormBase && txt == "碎片兑换_@操作_@返回_@3/3" {
+				sawChromeP3 = true
+			}
+			if int32(wid) == app.MohunExTable && len(strings.Split(txt, "_@")) == 7*app.MohunExTableCols && strings.Contains(txt, "魔魂经验丹") {
+				sawPillRow = true
+			}
+		}
+	}
+	if !sawChromeP3 || !sawPillRow {
+		t.Fatalf("第 3 页应当显示 3/3 且共 7 行（28 格）含魔魂经验丹: chrome=%v row=%v", sawChromeP3, sawPillRow)
+	}
+
+	_ = clickRow(6, 23, 2)
+	if len(ms.Bag) != 3 || !ms.Bag[2].IsExpPill() || ms.Fragments != 550 {
+		t.Fatalf("第3页行菜单买入魔魂经验丹失败: bag=%+v frags=%d", ms.Bag, ms.Fragments)
+	}
+
+	go sess.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunExPagePrev).AddInt(0))
+	prevReplies := drainPackets(c2, 180*time.Millisecond)
+	var sawBackP2 bool
+	for _, rp := range prevReplies {
+		if rp.OpCode == protocol.OpUITextInjector {
+			if wid, _ := rp.GetInteger(1); int32(wid) == app.MohunFormBase {
+				if txt, _ := rp.GetString(3); txt == "碎片兑换_@操作_@返回_@2/3" {
+					sawBackP2 = true
+				}
+			}
+		}
+	}
+	if !sawBackP2 {
+		t.Fatalf("点击上一页未从 3/3 切回 2/3")
+	}
+
+	// 返回主界面检查：550 碎片原本占 6 格 + 3 实体 = 9 > 8 格，buildMohunBagCells 应只排 5 格碎片，确保全部 3 个魔魂/经验丹都在主背包格中可见
+	go sess.Dispatch(protocol.NewPacket(protocol.OpUIForm).AddShort(2).AddInt(app.MohunSoftRight).AddInt(0))
+	backReplies := drainPackets(c2, 180*time.Millisecond)
+	var bagGridText string
+	for _, rp := range backReplies {
+		if rp.OpCode == protocol.OpUITextInjector {
+			if wid, _ := rp.GetInteger(1); int32(wid) == app.MohunBagTable {
+				bagGridText, _ = rp.GetString(3)
+			}
+		}
+	}
+	cells := strings.Split(bagGridText, "_@")
+	if len(cells) != 8 {
+		t.Fatalf("返回主界面背包格数量异常: got=%d want=8 (%q)", len(cells), bagGridText)
+	}
+	for i := 5; i < 8; i++ {
+		if strings.Contains(cells[i], fmt.Sprintf("%d@", uint32(app.MohunFragmentProtoID))) || cells[i] == "&" {
+			t.Fatalf("主背包格[%d]应保留真实魔魂/经验丹而不是被溢出碎片覆盖: %q", i, bagGridText)
+		}
+	}
+
+	// 碎片不足 50 时拒绝兑换经验丹
+	ms.Fragments = 49
+	if _, _, err := p.ExchangeMohunExpPillFromFragments(); err == nil || ms.Fragments != 49 {
+		t.Fatalf("碎片不足 50 时不应允许兑换魔魂经验丹: frags=%d err=%v", ms.Fragments, err)
 	}
 }

@@ -771,9 +771,34 @@ func TestTwoPlayerPvPSparFullCombatAndRestore(t *testing.T) {
 		msg, _ := pkt.GetString(2)
 		return pkt.OpCode == protocol.OpSystemNotice && strings.Contains(msg, "切磋大捷")
 	})
+	p1.waitMatch(t, 0, "胜方胜利浮窗", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpChat {
+			return false
+		}
+		ch, _ := pkt.GetShort(1)
+		msg, _ := pkt.GetString(6)
+		return ch == 2023 && msg == "在与玄武守御者切磋中,你技高一筹胜出"
+	})
 	p2.waitMatch(t, 0, "败方惜败恢复通知", func(pkt *protocol.Packet) bool {
 		msg, _ := pkt.GetString(2)
 		return pkt.OpCode == protocol.OpSystemNotice && strings.Contains(msg, "切磋惜败")
+	})
+	p2.waitMatch(t, 0, "败方惜败浮窗", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpChat {
+			return false
+		}
+		ch, _ := pkt.GetShort(1)
+		msg, _ := pkt.GetString(6)
+		return ch == 2023 && msg == "在与蜀山先行者切磋中,你技不如人落败"
+	})
+	p1.waitMatch(t, 0, "世界频道切磋播报", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpChat {
+			return false
+		}
+		ch, _ := pkt.GetShort(1)
+		sender, _ := pkt.GetString(4)
+		msg, _ := pkt.GetString(6)
+		return ch == 2021 && sender == "系统" && msg == "*0经过一番龙争虎斗，玩家蜀山先行者趁对手破绽一出，攻其不备，将玩家玄武守御者击败，大获全胜！"
 	})
 }
 
@@ -818,6 +843,29 @@ func TestPvPSparFleeAndDisconnectCleanup(t *testing.T) {
 		if p1.player.HP != 200 || p2.player.HP != 220 {
 			t.Fatalf("逃跑结算后双方状态应完整恢复")
 		}
+		p1.waitMatch(t, 0, "逃跑方浮窗提示", func(pkt *protocol.Packet) bool {
+			if pkt.OpCode != protocol.OpChat {
+				return false
+			}
+			ch, _ := pkt.GetShort(1)
+			msg, _ := pkt.GetString(6)
+			return ch == 2023 && strings.Contains(msg, "主动撤离")
+		})
+		p2.waitMatch(t, 0, "留守方获胜浮窗提示", func(pkt *protocol.Packet) bool {
+			if pkt.OpCode != protocol.OpChat {
+				return false
+			}
+			ch, _ := pkt.GetShort(1)
+			msg, _ := pkt.GetString(6)
+			return ch == 2023 && strings.Contains(msg, "主动撤退")
+		})
+		p1.assertNoPacketWithin(t, 0, 50*time.Millisecond, func(pkt *protocol.Packet) bool {
+			if pkt.OpCode != protocol.OpChat {
+				return false
+			}
+			ch, _ := pkt.GetShort(1)
+			return ch == 2021
+		})
 	})
 
 	t.Run("Disconnect", func(t *testing.T) {
@@ -853,6 +901,13 @@ func TestPvPSparFleeAndDisconnectCleanup(t *testing.T) {
 		if p2.session.IsInBattle() {
 			t.Fatalf("对手掉线后己方战斗状态应当立即清空")
 		}
+		p2.assertNoPacketWithin(t, 0, 50*time.Millisecond, func(pkt *protocol.Packet) bool {
+			if pkt.OpCode != protocol.OpChat {
+				return false
+			}
+			ch, _ := pkt.GetShort(1)
+			return ch == 2021
+		})
 	})
 }
 
@@ -1298,4 +1353,158 @@ func TestLoginClearsHistoricalEquipmentEnhancements(t *testing.T) {
 	if eq == nil || eq.EnhanceLevel != 0 {
 		t.Fatalf("登录后历史武器强化未清零: eq=%+v", eq)
 	}
+}
+
+// TestSparWorldBroadcastAndWinLossPopups 验证切磋分出胜负后向全服世界频道播报白字系统公告并向胜负双方下发 2023 浮窗提示
+func TestSparWorldBroadcastAndWinLossPopups(t *testing.T) {
+	app.ResetMultiplayerStateForTest()
+	defer app.ResetMultiplayerStateForTest()
+
+	winner := newSparTestSession(t, 9201, 6201, "剑无痕", 41, app.SectShushan, app.RaceHuman)
+	defer winner.close()
+	loser := newSparTestSession(t, 9202, 6202, "刀破浪", 12, app.SectWushuang, app.RaceDemon)
+	defer loser.close()
+	bystander := newSparTestSession(t, 9203, 6203, "长安观战客", 54, app.SectKunlun, app.RaceFeather)
+	defer bystander.close()
+	mutedBystander := newSparTestSession(t, 9204, 6204, "清净隐士", 41, app.SectShushan, app.RaceHuman)
+	defer mutedBystander.close()
+
+	bystander.player.MapID = 3
+	mutedBystander.player.MapID = 3
+
+	winner.player.Level = 60
+	winner.player.EquipItem(&app.Item{
+		InstanceID:    77201,
+		TemplateID:    1600090030,
+		Name:          "测试神剑",
+		Type:          app.ItemTypeEquip,
+		Slot:          app.EquipSlotWeapon,
+		Quality:       config.QualityImmortal,
+		IsIdentified:  true,
+		Durability:    100,
+		MaxDurability: 100,
+		Stats: app.CombatStats{
+			PhysAtk: 800,
+			Speed:   100,
+		},
+	})
+	winner.player.RecalculateStats()
+	winner.player.HP = winner.player.TotalStats.MaxHP
+
+	loser.player.Level = 1
+	loser.player.RecalculateStats()
+	loser.player.HP = 50
+
+	winner.session.SyncSceneForTest()
+	loser.session.SyncSceneForTest()
+	bystander.session.SyncSceneForTest()
+	mutedBystander.session.SyncSceneForTest()
+
+	// 清净隐士屏蔽世界频道接收，应不收到切磋世界播报
+	mutedBystander.session.Dispatch(protocol.NewPacket(protocol.OpAnnouncementQuery).
+		AddByte(1).
+		AddShort(2021).
+		AddByte(0))
+
+	winner.session.Dispatch(protocol.NewPacket(protocol.OpSparPacket).
+		AddByte(2).
+		AddInt(winner.player.CharID).
+		AddInt(loser.player.CharID))
+	loser.waitMatch(t, 0, "收到切磋邀请", func(pkt *protocol.Packet) bool {
+		sub, _ := pkt.GetByte(0)
+		return pkt.OpCode == protocol.OpSparPacket && sub == 1
+	})
+	loser.session.Dispatch(protocol.NewPacket(protocol.OpSparPacket).
+		AddByte(5).
+		AddInt(winner.player.CharID).
+		AddInt(winner.player.CharID))
+
+	// 第一回合由胜方直接普攻击败败方
+	winner.session.Dispatch(newSparClientCmd(1, winner.player.CharID, loser.player.CharID, 1, 0))
+	loser.session.Dispatch(newSparClientCmd(1, loser.player.CharID, winner.player.CharID, 1, 0))
+
+	_, wIdx := winner.waitMatch(t, 0, "第一回合播放控制", func(pkt *protocol.Packet) bool {
+		sub, _ := pkt.GetByte(0)
+		return pkt.OpCode == protocol.OpBattleControl && sub == 2
+	})
+	_, lIdx := loser.waitMatch(t, 0, "第一回合播放控制", func(pkt *protocol.Packet) bool {
+		sub, _ := pkt.GetByte(0)
+		return pkt.OpCode == protocol.OpBattleControl && sub == 2
+	})
+
+	winner.session.Dispatch(newRoundAckPacket())
+	loser.session.Dispatch(newRoundAckPacket())
+
+	_, wIdx = winner.waitMatch(t, wIdx, "胜方结束战斗 1040/4", func(pkt *protocol.Packet) bool {
+		sub, _ := pkt.GetByte(0)
+		return pkt.OpCode == protocol.OpBattleControl && sub == 4
+	})
+	_, lIdx = loser.waitMatch(t, lIdx, "败方结束战斗 1040/4", func(pkt *protocol.Packet) bool {
+		sub, _ := pkt.GetByte(0)
+		return pkt.OpCode == protocol.OpBattleControl && sub == 4
+	})
+
+	winPopup, _ := winner.waitMatch(t, wIdx, "胜方 2023 浮窗提示", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpChat {
+			return false
+		}
+		ch, _ := pkt.GetShort(1)
+		return ch == 2023
+	})
+	if typeNormal, _ := winPopup.GetShort(2); typeNormal != 0 {
+		t.Fatalf("胜方浮窗提示类型字段应为 0: got=%d", typeNormal)
+	}
+	if msg, _ := winPopup.GetString(6); msg != "在与刀破浪切磋中,你技高一筹胜出" {
+		t.Fatalf("胜方浮窗文案不符: got=%q", msg)
+	}
+
+	losePopup, _ := loser.waitMatch(t, lIdx, "败方 2023 浮窗提示", func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpChat {
+			return false
+		}
+		ch, _ := pkt.GetShort(1)
+		return ch == 2023
+	})
+	if typeNormal, _ := losePopup.GetShort(2); typeNormal != 0 {
+		t.Fatalf("败方浮窗提示类型字段应为 0: got=%d", typeNormal)
+	}
+	if msg, _ := losePopup.GetString(6); msg != "在与剑无痕切磋中,你技不如人落败" {
+		t.Fatalf("败方浮窗文案不符: got=%q", msg)
+	}
+
+	wantWorldMsg := "*0经过一番龙争虎斗，玩家剑无痕趁对手破绽一出，攻其不备，将玩家刀破浪击败，大获全胜！"
+	assertWorldBroadcast := func(label string, ts *sparTestSession, startIdx int) {
+		pkt, _ := ts.waitMatch(t, startIdx, label+"收到世界频道播报", func(pkt *protocol.Packet) bool {
+			if pkt.OpCode != protocol.OpChat {
+				return false
+			}
+			ch, _ := pkt.GetShort(1)
+			return ch == 2021
+		})
+		sender, _ := pkt.GetString(4)
+		target, _ := pkt.GetString(5)
+		msg, _ := pkt.GetString(6)
+		if sender != "系统" || target != "" || msg != wantWorldMsg {
+			t.Fatalf("%s世界播报字段异常: sender=%q target=%q msg=%q want=%q", label, sender, target, msg, wantWorldMsg)
+		}
+	}
+
+	assertWorldBroadcast("胜方", winner, wIdx)
+	assertWorldBroadcast("败方", loser, lIdx)
+	assertWorldBroadcast("跨图在线玩家", bystander, 0)
+
+	bystander.assertNoPacketWithin(t, 0, 50*time.Millisecond, func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpChat {
+			return false
+		}
+		ch, _ := pkt.GetShort(1)
+		return ch == 2023
+	})
+	mutedBystander.assertNoPacketWithin(t, 0, 50*time.Millisecond, func(pkt *protocol.Packet) bool {
+		if pkt.OpCode != protocol.OpChat {
+			return false
+		}
+		ch, _ := pkt.GetShort(1)
+		return ch == 2021 || ch == 2023
+	})
 }

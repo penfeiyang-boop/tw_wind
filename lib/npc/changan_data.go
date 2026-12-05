@@ -1514,14 +1514,14 @@ var ChanganNPCDefinitions = []Definition{
 	{
 		ID:              70051,
 		Name:            "金铃侍女",
-		Title:           "长安广场侍女",
+		Title:           "修为灵气商铺",
 		ModelID:         430314,
 		MapID:           2,
 		X:               30,
 		Y:               50,
 		InteractionType: 1,
-		Category:        CategoryDialogue,
-		Greeting:        "少侠安好，今日长安广场风和日丽，游人如织呢。",
+		Category:        CategoryShop,
+		Greeting:        "少侠安好，本店以银两专售修为丹与灵气石，助少侠精进修为、充盈灵气！",
 		Stats: CombatStats{
 			Level:   14,
 			HP:      800,
@@ -1534,13 +1534,7 @@ var ChanganNPCDefinitions = []Definition{
 			MagDef:  85,
 			Speed:   65,
 		},
-		Dialogue: &DialogueConfig{
-			Prompt: "金铃侍女：这尊汉白玉英雄像矗立在广场中央，每日都有不少修真仙友前来瞻仰。",
-			DialogLines: []string{
-				"往东走是装备阁与锻造炉，往西便是城西集市与花圃。",
-				"花盆里的粉花才刚浇过灵泉，开得正娇艳呢。",
-			},
-		},
+		Shop: buildCultivationShopConfig(),
 	},
 	{
 		ID:              70052,
@@ -1924,6 +1918,24 @@ func buildPotionShopConfig() *ShopConfig {
 	return &ShopConfig{
 		ShopType:   "回春药铺",
 		StoreTitle: "长安回春药铺",
+		Goods:      goods,
+	}
+}
+
+func buildCultivationShopConfig() *ShopConfig {
+	goods := make([]ShopGoods, 0, len(config.CultivationShopCatalog))
+	for _, spec := range config.CultivationShopCatalog {
+		goods = append(goods, ShopGoods{
+			PrototypeID: spec.TemplateID,
+			Name:        spec.Name,
+			PriceSilver: spec.PriceSilver,
+			MaxBuyCount: 99,
+			Description: spec.Description,
+		})
+	}
+	return &ShopConfig{
+		ShopType:   "修为灵气商铺",
+		StoreTitle: "金铃侍女商铺",
 		Goods:      goods,
 	}
 }

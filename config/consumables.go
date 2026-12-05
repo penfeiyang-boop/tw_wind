@@ -15,16 +15,23 @@ const (
 
 	LegacyPotionHPID int32 = 1000001
 	LegacyPotionMPID int32 = 1000002
+
+	CultivationPillID       int32 = -1994958568 // 无符号 2300008728，ITEMID_FUNCTOR 区间，5871616 第 28 帧金橙丹珠，修为丹
+	AuraStoneID             int32 = -1994962170 // 无符号 2300005126，ITEMID_FUNCTOR 区间，5511616 第 26 帧湛蓝旋珠，灵气石
+	LegacyCultivationPillID int32 = 2001008728
+	LegacyAuraStoneID       int32 = 2001005126
 )
 
-// PotionSpec 描述回血与回蓝药品的基础配置、恢复数值及售卖价格
+// PotionSpec 描述回血、回蓝与增益类消耗品的基础配置、效果数值及售卖价格
 type PotionSpec struct {
-	TemplateID  int32
-	Name        string
-	RestoreHP   int32
-	RestoreMP   int32
-	PriceSilver int32
-	Description string
+	TemplateID      int32
+	Name            string
+	RestoreHP       int32
+	RestoreMP       int32
+	GainCultivation int32
+	GainAura        int32
+	PriceSilver     int32
+	Description     string
 }
 
 // PotionCatalog 定义长安药铺开放售卖的红蓝药品目录
@@ -66,12 +73,36 @@ var PotionCatalog = []PotionSpec{
 	},
 }
 
+// CultivationShopCatalog 定义金铃侍女商店售卖的修为丹与灵气石商品目录
+var CultivationShopCatalog = []PotionSpec{
+	{
+		TemplateID:      CultivationPillID,
+		Name:            "修为丹",
+		GainCultivation: 100000,
+		PriceSilver:     10000,
+		Description:     "凝聚仙家修为精华的宝丹，使用后增加 100000 点修为",
+	},
+	{
+		TemplateID:  AuraStoneID,
+		Name:        "灵气石",
+		GainAura:    10000,
+		PriceSilver: 5000,
+		Description: "蕴含精纯天地灵气的灵石，使用后增加 10000 点灵气",
+	},
+}
+
 var potionSpecMap = func() map[int32]*PotionSpec {
-	m := make(map[int32]*PotionSpec, len(PotionCatalog)+2)
+	m := make(map[int32]*PotionSpec, len(PotionCatalog)+len(CultivationShopCatalog)+4)
 	for i := range PotionCatalog {
 		spec := &PotionCatalog[i]
 		m[spec.TemplateID] = spec
 	}
+	for i := range CultivationShopCatalog {
+		spec := &CultivationShopCatalog[i]
+		m[spec.TemplateID] = spec
+	}
+	m[LegacyCultivationPillID] = &CultivationShopCatalog[0]
+	m[LegacyAuraStoneID] = &CultivationShopCatalog[1]
 	m[LegacyPotionHPID] = &PotionSpec{
 		TemplateID:  LegacyPotionHPID,
 		Name:        "金创药",
@@ -89,10 +120,31 @@ var potionSpecMap = func() map[int32]*PotionSpec {
 	return m
 }()
 
+// NormalizeConsumableTemplateID 将旧版消耗品原型编号统一映射为当前客户端兼容编号
+func NormalizeConsumableTemplateID(templateID int32) int32 {
+	switch templateID {
+	case LegacyCultivationPillID:
+		return CultivationPillID
+	case LegacyAuraStoneID:
+		return AuraStoneID
+	default:
+		return templateID
+	}
+}
+
 // GetPotionSpec 按模板编号查询药品恢复配置，兼容新版 5261616 图集编号与旧版药品编号
 func GetPotionSpec(templateID int32) (*PotionSpec, bool) {
 	spec, ok := potionSpecMap[templateID]
 	return spec, ok
+}
+
+// IsCurrencyConsumable 判断消耗品是否为使用后直接增加修为或灵气的货币类道具
+func IsCurrencyConsumable(templateID int32) bool {
+	spec, ok := GetPotionSpec(templateID)
+	if !ok || spec == nil {
+		return false
+	}
+	return spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0)
 }
 
 // FormatPotionDetailDescription 生成药品在商店或背包中的详情展示文本（OpCode 1032）
@@ -109,6 +161,12 @@ func FormatPotionDetailDescription(spec *PotionSpec, count int32) string {
 	}
 	if spec.RestoreMP > 0 {
 		lines = append(lines, fmt.Sprintf("*9功效：*3恢复法力 +%d", spec.RestoreMP))
+	}
+	if spec.GainCultivation > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*6增加修为 +%d", spec.GainCultivation))
+	}
+	if spec.GainAura > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*4增加灵气 +%d", spec.GainAura))
 	}
 	if count > 0 {
 		lines = append(lines, fmt.Sprintf("*9数量：*0%d", count))

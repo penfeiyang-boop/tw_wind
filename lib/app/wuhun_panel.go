@@ -26,9 +26,7 @@ const (
 	WuhunBtnSoulInfo     int32 = 365023
 	WuhunBtnActivateInfo int32 = 365024
 
-	WuhunSubBody      int32 = 365030
-	WuhunSubBtnAction int32 = 365031
-	WuhunSubBtnBack   int32 = 365032
+	WuhunSubBody int32 = 365030
 
 	WuhunSoftLeft  int32 = 365097
 	WuhunSoftRight int32 = 365098
@@ -429,30 +427,13 @@ func BuildWuhunMainUI(focusSlot int) []byte {
 	return out.Bytes()
 }
 
-// BuildWuhunSubPageUI 构建武魂说明或单槽位属性子页面（Form 365）的二进制布局
-func BuildWuhunSubPageUI(bodyText string, showAction bool, actionText string) []byte {
+// BuildWuhunSubPageUI 构建精简无底部按钮的武魂说明或单槽位属性子页面（Form 365），仅保留正文文本与右下角返回软键
+func BuildWuhunSubPageUI(bodyText string) []byte {
 	body := new(bytes.Buffer)
 	var widgetCount byte
 
-	bodyH := int16(224)
-	focus := wuhunRel(WuhunSubBtnBack)
-	if showAction {
-		bodyH = 200
-		focus = wuhunRel(WuhunSubBtnAction)
-	}
-
-	writeUIRichText(body, WuhunSubBody, 16, 28, 208, bodyH, uiFlagVisible, bodyText)
+	writeUIRichText(body, WuhunSubBody, 16, 28, 208, 232, uiFlagVisible, bodyText)
 	widgetCount++
-
-	if showAction {
-		writeUILabel(body, WuhunSubBtnAction, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, wuhunRel(WuhunSubBtnBack), 24, 238, 90, 24, uiFlagButton, actionText)
-		widgetCount++
-		writeUILabel(body, WuhunSubBtnBack, uiNoNeighbor, uiNoNeighbor, wuhunRel(WuhunSubBtnAction), uiNoNeighbor, 126, 238, 90, 24, uiFlagButton, "返回武魂")
-		widgetCount++
-	} else {
-		writeUILabel(body, WuhunSubBtnBack, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 75, 258, 90, 24, uiFlagButton, "返回武魂")
-		widgetCount++
-	}
 
 	writeUILabel(body, WuhunSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
 	widgetCount++
@@ -460,7 +441,7 @@ func BuildWuhunSubPageUI(bodyText string, showAction bool, actionText string) []
 	widgetCount++
 
 	out := new(bytes.Buffer)
-	writeUIFormHeader(out, WuhunFormBase, 1, SkillFormWidth, SkillFormHeight, focus, wuhunRel(WuhunSoftLeft), wuhunRel(WuhunSoftRight), SkillThemedCmd, widgetCount)
+	writeUIFormHeader(out, WuhunFormBase, 1, SkillFormWidth, SkillFormHeight, wuhunRel(WuhunSubBody), wuhunRel(WuhunSoftLeft), wuhunRel(WuhunSoftRight), SkillThemedCmd, widgetCount)
 	_, _ = out.Write(body.Bytes())
 	return out.Bytes()
 }
@@ -597,6 +578,7 @@ func (s *GameSession) OpenWuhunPanel() bool {
 	s.mohunPageOpen = false
 	s.mohunSubView = mohunSubViewMain
 	s.advancedPageOpen = false
+	s.seePlayerPageOpen = false
 	s.wuhunPageOpen = true
 	s.wuhunSubView = wuhunSubViewMain
 	if s.wuhunSelectedSlot < 0 || s.wuhunSelectedSlot >= WuhunSlotCount {
@@ -680,7 +662,7 @@ func (s *GameSession) openWuhunExplanationSubPage(subView int) {
 	closeOld.AddInt(WuhunFormID)
 	_ = s.SendPacket(closeOld)
 
-	zipBytes := ZipStoredBytes("365.ui", BuildWuhunSubPageUI(bodyText, false, ""))
+	zipBytes := ZipStoredBytes("365.ui", BuildWuhunSubPageUI(bodyText))
 	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
 	assetPkt.AddByte(44)
 	assetPkt.AddByte(0)
@@ -716,8 +698,7 @@ func (s *GameSession) openWuhunSlotDetailSubPage(slotIdx int) {
 	}
 
 	var statusLine string
-	showAction := level < WuhunMaxLevel
-	if showAction {
+	if level < WuhunMaxLevel {
 		cost := WuhunUpgradeCostSilver(level)
 		statusLine = fmt.Sprintf("*9升级消耗：*6%d 银两", cost)
 	} else {
@@ -737,7 +718,7 @@ func (s *GameSession) openWuhunSlotDetailSubPage(slotIdx int) {
 	closeOld.AddInt(WuhunFormID)
 	_ = s.SendPacket(closeOld)
 
-	zipBytes := ZipStoredBytes("365.ui", BuildWuhunSubPageUI(bodyText, showAction, "武魂升级"))
+	zipBytes := ZipStoredBytes("365.ui", BuildWuhunSubPageUI(bodyText))
 	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
 	assetPkt.AddByte(44)
 	assetPkt.AddByte(0)
@@ -805,7 +786,7 @@ func (s *GameSession) handleWuhunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		return
 	}
 
-	if resourceID == WuhunSoftRight || resourceID == WuhunSubBtnBack {
+	if resourceID == WuhunSoftRight {
 		if s.wuhunSubView != wuhunSubViewMain {
 			s.OpenWuhunPanel()
 			return
@@ -851,10 +832,5 @@ func (s *GameSession) handleWuhunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		s.openWuhunExplanationSubPage(wuhunSubViewSoulInfo)
 	case WuhunBtnActivateInfo:
 		s.openWuhunExplanationSubPage(wuhunSubViewActInfo)
-	case WuhunSubBtnAction:
-		if s.wuhunSubView != wuhunSubViewSlotDetail {
-			return
-		}
-		s.performWuhunUpgrade(s.wuhunSelectedSlot, true)
 	}
 }

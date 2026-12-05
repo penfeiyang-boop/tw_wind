@@ -284,6 +284,24 @@ func (s *GameSession) SendFloatingNotice(msg string) {
 	_ = s.SendPacket(newFloatingNoticePacket(msg))
 }
 
+// SendPrivateSystemNotice 向指定在线会话的私聊频道（2私，频道 2001）下发系统提示消息
+func (s *GameSession) SendPrivateSystemNotice(targetName string, msg string) {
+	if s == nil || msg == "" || s.isClosed() {
+		return
+	}
+	if targetName == "" {
+		s.mu.Lock()
+		if s.player != nil {
+			targetName = s.player.Name
+		}
+		s.mu.Unlock()
+	}
+	if targetName == "" {
+		return
+	}
+	_ = s.SendPacket(newChatPacket(chatChannelPrivate, "系统", targetName, msg))
+}
+
 func chatElementCount(pkt *protocol.Packet) int {
 	if pkt == nil {
 		return 0

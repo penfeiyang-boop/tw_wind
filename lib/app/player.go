@@ -913,6 +913,7 @@ type Wealth struct {
 	TongBao           int32 // 通宝（通宝禄），可用于猎魔等消费
 	RechargePoints    int32 // 充值累计积分
 	Cultivation       int32 // 修为点数，用于提升门派技能等级
+	Aura              int32 // 灵气点数，可通过灵气石补充
 	Stamina           int16 // 当前体力，用于烹饪做菜、炼药、打造装备
 	MaxStamina        int16 // 最大体力
 	VitalityEnergy    int16 // 当前活力，用于帮派打工与辅助技艺
@@ -1695,6 +1696,53 @@ func (pm *PlayerManager) FindItemDetailByInstanceIDForViewer(id int64, viewerSec
 	return 0, "", false
 }
 
+// FindPlayerByCharID 在当前在线角色表与场景会话表中按角色编号查找玩家实体
+func (pm *PlayerManager) FindPlayerByCharID(charID int32) (*Player, bool) {
+	if pm == nil || charID <= 0 {
+		return nil, false
+	}
+	pm.mu.RLock()
+	for _, p := range pm.players {
+		if p != nil && p.CharID == charID {
+			pm.mu.RUnlock()
+			return p, true
+		}
+	}
+	for _, sess := range pm.sessions {
+		if sess != nil && sess.player != nil && sess.player.CharID == charID {
+			p := sess.player
+			pm.mu.RUnlock()
+			return p, true
+		}
+	}
+	pm.mu.RUnlock()
+	return nil, false
+}
+
+// FindPlayerByName 在当前在线角色表与场景会话表中按角色姓名查找玩家实体
+func (pm *PlayerManager) FindPlayerByName(name string) (*Player, bool) {
+	targetName := strings.TrimSpace(name)
+	if pm == nil || targetName == "" {
+		return nil, false
+	}
+	pm.mu.RLock()
+	for _, p := range pm.players {
+		if p != nil && p.Name == targetName {
+			pm.mu.RUnlock()
+			return p, true
+		}
+	}
+	for _, sess := range pm.sessions {
+		if sess != nil && sess.player != nil && sess.player.Name == targetName {
+			p := sess.player
+			pm.mu.RUnlock()
+			return p, true
+		}
+	}
+	pm.mu.RUnlock()
+	return nil, false
+}
+
 // GetID 返回玩家全局唯一角色编号
 func (p *Player) GetID() int32 {
 	return p.CharID
@@ -2126,13 +2174,13 @@ func gemBonusFromTemplate(tpl *config.GemTemplate) CombatStats {
 	}
 }
 
-// normalizeItemLegacyGems 将旧版灵石模板编号统一迁移至原生客户端兼容的标准编号
+// normalizeItemLegacyGems 将旧版灵石与消耗品模板编号统一迁移至原生客户端兼容的标准编号
 func normalizeItemLegacyGems(item *Item) {
 	if item == nil {
 		return
 	}
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		item.TemplateID = config.NormalizeGemTemplateID(item.TemplateID)
+		item.TemplateID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
 		return
 	}
 	for i := range item.InlaidGems {
@@ -2535,8 +2583,9 @@ func (p *Player) FindBagItem(id int64) (*Item, int16, bool) {
 			return it, slot, true
 		}
 	}
+	targetTemplate := config.NormalizeConsumableTemplateID(int32(id))
 	for slot, it := range p.Bag.Slots {
-		if it != nil && it.TemplateID == int32(id) {
+		if it != nil && config.NormalizeConsumableTemplateID(it.TemplateID) == targetTemplate {
 			return it, slot, true
 		}
 	}
@@ -2586,10 +2635,10 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 		return 0, ""
 	}
 	if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		return item.TemplateID, config.FormatGemDetailDescription(gemTpl, item.Count)
+		return config.NormalizeGemTemplateID(item.TemplateID), config.FormatGemDetailDescription(gemTpl, item.Count)
 	}
-	if potionSpec, ok := config.GetPotionSpec(item.TemplateID); ok && item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		return item.TemplateID, config.FormatPotionDetailDescription(potionSpec, item.Count)
+	if potionSpec, ok := config.GetPotionSpec(item.TemplateID); ok && potionSpec != nil && item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
+		return config.NormalizeConsumableTemplateID(item.TemplateID), config.FormatPotionDetailDescription(potionSpec, item.Count)
 	}
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
 		return item.TemplateID, formatItemFallbackForViewer(item, viewerSect)
@@ -2671,14 +2720,15 @@ func (p *Player) FormatItemDetailByTemplateID(templateID int32) (int32, string, 
 
 // FormatItemDetailByTemplateIDForViewer 在角色已穿装备与随身背包中按模板编号查找并按查看者门派格式化物品详情
 func (p *Player) FormatItemDetailByTemplateIDForViewer(templateID int32, viewerSect int8) (int32, string, bool) {
-	if p == nil || templateID <= 0 {
+	if p == nil || templateID == 0 {
 		return 0, "", false
 	}
+	normalizedTarget := config.NormalizeConsumableTemplateID(templateID)
 
 	if p.Equipment != nil {
 		p.Equipment.mu.RLock()
 		for _, it := range p.Equipment.Slots {
-			if it != nil && it.TemplateID == templateID {
+			if it != nil && config.NormalizeConsumableTemplateID(it.TemplateID) == normalizedTarget {
 				protoID, desc := formatItemDetailSnapshot(it, viewerSect)
 				p.Equipment.mu.RUnlock()
 				return protoID, desc, true
@@ -2690,7 +2740,7 @@ func (p *Player) FormatItemDetailByTemplateIDForViewer(templateID int32, viewerS
 	if p.Bag != nil {
 		p.Bag.mu.RLock()
 		for _, it := range p.Bag.Slots {
-			if it != nil && it.TemplateID == templateID {
+			if it != nil && config.NormalizeConsumableTemplateID(it.TemplateID) == normalizedTarget {
 				protoID, desc := formatItemDetailSnapshot(it, viewerSect)
 				p.Bag.mu.RUnlock()
 				return protoID, desc, true
@@ -3096,7 +3146,7 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 		return fmt.Errorf("随身背包尚未就绪")
 	}
 
-	prototypeID = config.NormalizeGemTemplateID(prototypeID)
+	prototypeID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(prototypeID))
 	const defaultMaxStack int32 = 99
 	p.Bag.mu.Lock()
 	defer p.Bag.mu.Unlock()
@@ -3116,7 +3166,7 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 			freeRoom += int64(defaultMaxStack)
 			continue
 		}
-		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || config.NormalizeGemTemplateID(it.TemplateID) != prototypeID {
+		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID)) != prototypeID {
 			continue
 		}
 		maxStack := it.MaxStack
@@ -3264,12 +3314,49 @@ func (p *Player) ConsumeBagConsumable(id int64) (*Item, bool) {
 	return it, ok
 }
 
-// UseBagConsumable 在非战斗状态下使用随身背包中的药品恢复气血或法力
-func (p *Player) UseBagConsumable(instanceID int64) (*Item, int32, int32, int16, int16, error) {
+// ConsumableUseResult 描述单次或批量使用随身背包消耗品后的数值变化与剩余堆叠信息
+type ConsumableUseResult struct {
+	Item              *Item
+	UsedCount         int32
+	HPRestored        int32
+	MPRestored        int32
+	CultivationGained int32
+	AuraGained        int32
+	Remaining         int16
+	GridSlot          int16
+}
+
+func addInt32Clamped(cur int32, delta int64) (nextVal, gained int32) {
+	if delta <= 0 {
+		return cur, 0
+	}
+	sum := int64(cur) + delta
+	if sum > math.MaxInt32 {
+		sum = math.MaxInt32
+	}
+	if sum < int64(cur) {
+		return cur, 0
+	}
+	return int32(sum), int32(sum - int64(cur))
+}
+
+// UseBagConsumable 在非战斗状态下使用 1 个随身背包中的药品或修为灵气类消耗品
+func (p *Player) UseBagConsumable(instanceID int64) (ConsumableUseResult, error) {
+	return p.UseBagConsumableCount(instanceID, 1)
+}
+
+// UseBagConsumableCount 在非战斗状态下按指定数量使用随身背包中的消耗品
+func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (ConsumableUseResult, error) {
+	var res ConsumableUseResult
 	if p == nil || p.Bag == nil || instanceID <= 0 {
-		return nil, 0, 0, 0, 0, fmt.Errorf("未找到要使用的物品")
+		return res, fmt.Errorf("未找到要使用的物品")
+	}
+	if count <= 0 {
+		return res, fmt.Errorf("使用数量必须大于 0")
 	}
 
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.Bag.mu.Lock()
 	defer p.Bag.mu.Unlock()
 
@@ -3288,40 +3375,55 @@ func (p *Player) UseBagConsumable(instanceID int64) (*Item, int32, int32, int16,
 		}
 	}
 	if targetItem == nil {
-		return nil, 0, 0, 0, 0, fmt.Errorf("该物品无法直接使用")
+		return res, fmt.Errorf("该物品无法直接使用")
+	}
+	if count > targetItem.Count {
+		return res, fmt.Errorf("背包中【%s】数量不足（当前仅有 %d 个）", targetItem.Name, targetItem.Count)
 	}
 
-	hpGain, mpGain := resolveConsumableRestore(targetItem)
-	if hpGain <= 0 && mpGain <= 0 {
-		return nil, 0, 0, 0, 0, fmt.Errorf("【%s】无法直接使用", targetItem.Name)
-	}
-
-	maxHP := p.TotalStats.MaxHP
-	maxMP := p.TotalStats.MaxMP
-	hpRestored := int32(0)
-	mpRestored := int32(0)
-	if hpGain > 0 && maxHP > p.HP {
-		hpRestored = hpGain
-		if p.HP+hpRestored > maxHP {
-			hpRestored = maxHP - p.HP
+	usedCount := count
+	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && (spec.GainCultivation > 0 || spec.GainAura > 0) && spec.RestoreHP <= 0 && spec.RestoreMP <= 0 {
+		cultDelta := int64(spec.GainCultivation) * int64(usedCount)
+		auraDelta := int64(spec.GainAura) * int64(usedCount)
+		p.Wealth.Cultivation, res.CultivationGained = addInt32Clamped(p.Wealth.Cultivation, cultDelta)
+		p.Wealth.Aura, res.AuraGained = addInt32Clamped(p.Wealth.Aura, auraDelta)
+		if res.CultivationGained <= 0 && res.AuraGained <= 0 {
+			return res, fmt.Errorf("当前数值已达上限，无需使用【%s】", targetItem.Name)
 		}
-	}
-	if mpGain > 0 && maxMP > p.MP {
-		mpRestored = mpGain
-		if p.MP+mpRestored > maxMP {
-			mpRestored = maxMP - p.MP
+	} else {
+		if usedCount > 1 {
+			return res, fmt.Errorf("【%s】暂不支持批量使用", targetItem.Name)
 		}
-	}
-	if hpRestored <= 0 && mpRestored <= 0 {
-		return nil, 0, 0, 0, 0, fmt.Errorf("当前气血和法力已满，无需使用【%s】", targetItem.Name)
-	}
+		hpGain, mpGain := resolveConsumableRestore(targetItem)
+		if hpGain <= 0 && mpGain <= 0 {
+			return res, fmt.Errorf("【%s】无法直接使用", targetItem.Name)
+		}
 
-	p.HP += hpRestored
-	p.MP += mpRestored
+		maxHP := p.TotalStats.MaxHP
+		maxMP := p.TotalStats.MaxMP
+		if hpGain > 0 && maxHP > p.HP {
+			res.HPRestored = hpGain
+			if p.HP+res.HPRestored > maxHP {
+				res.HPRestored = maxHP - p.HP
+			}
+		}
+		if mpGain > 0 && maxMP > p.MP {
+			res.MPRestored = mpGain
+			if p.MP+res.MPRestored > maxMP {
+				res.MPRestored = maxMP - p.MP
+			}
+		}
+		if res.HPRestored <= 0 && res.MPRestored <= 0 {
+			return res, fmt.Errorf("当前气血和法力已满，无需使用【%s】", targetItem.Name)
+		}
+
+		p.HP += res.HPRestored
+		p.MP += res.MPRestored
+	}
 
 	remaining := int16(0)
-	if targetItem.Count > 1 {
-		targetItem.Count--
+	if targetItem.Count > usedCount {
+		targetItem.Count -= usedCount
 		remaining = int16(targetItem.Count)
 	} else {
 		delete(p.Bag.Slots, targetSlot)
@@ -3330,7 +3432,11 @@ func (p *Player) UseBagConsumable(instanceID int64) (*Item, int32, int32, int16,
 	if gridSlot < 0 {
 		gridSlot = 0
 	}
-	return targetItem, hpRestored, mpRestored, remaining, gridSlot, nil
+	res.Item = targetItem
+	res.UsedCount = usedCount
+	res.Remaining = remaining
+	res.GridSlot = gridSlot
+	return res, nil
 }
 
 func (p *Player) dailyClaimCountLocked(key string) int {

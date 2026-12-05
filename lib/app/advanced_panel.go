@@ -383,7 +383,7 @@ func BuildAdvancedCurrencyRows(p *Player) (basic []AdvancedCurrencyRow, other []
 	}
 	other = []AdvancedCurrencyRow{
 		{IconSpec: "%5311616@1", Name: "战功", Value: int64(p.Wealth.ArenaPoints)},
-		{IconSpec: "%5511616@26", Name: "灵气", Value: 0},
+		{IconSpec: "%5511616@26", Name: "灵气", Value: int64(p.Wealth.Aura)},
 		{IconSpec: "%5871616@6", Name: "魔精", Value: 0},
 		{IconSpec: "%5871616@13", Name: "声望", Value: int64(p.Wealth.ChivalryPoints)},
 		{IconSpec: "%5511616@20", Name: "魔魂经验", Value: int64(ms.ExpPool)},
@@ -503,6 +503,7 @@ func (s *GameSession) OpenAdvancedPanelOnTab(tab int) bool {
 	s.wuhunSubView = wuhunSubViewMain
 	s.mohunPageOpen = false
 	s.mohunSubView = mohunSubViewMain
+	s.seePlayerPageOpen = false
 	s.advancedPageOpen = true
 	s.advancedTab = tab
 

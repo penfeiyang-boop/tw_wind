@@ -406,3 +406,337 @@ func TestInBattleRedAndBluePotionEffects(t *testing.T) {
 		t.Fatalf("战内蓝药扣减后未下发剩余数量 1008 同步")
 	}
 }
+
+func hasFloatingNotice(pkts []*protocol.Packet, substr string) bool {
+	for _, pkt := range pkts {
+		if pkt.OpCode == protocol.OpChat {
+			if ch, ok := pkt.GetInteger(1); ok && ch == 2023 {
+				if msg, ok := pkt.GetString(6); ok && strings.Contains(msg, substr) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// TestCultivationAndAuraShopPurchaseUseAndPersistence 验证金铃侍女银两商店售卖修为丹与灵气石、Form 6 弹窗批量使用、结果弹窗提示与持久化
+func TestCultivationAndAuraShopPurchaseUseAndPersistence(t *testing.T) {
+	pillID, auraID := config.CultivationPillID, config.AuraStoneID
+	if u := uint32(pillID); u < 2300000000 || u > 2399999999 || (u/100)%100 != 87 || u%100 != 28 {
+		t.Fatalf("修为丹原型编号未落在 ITEMID_FUNCTOR 或图集帧不匹配: signed=%d unsigned=%d", pillID, u)
+	}
+	if u := uint32(auraID); u < 2300000000 || u > 2399999999 || (u/100)%100 != 51 || u%100 != 26 {
+		t.Fatalf("灵气石原型编号未落在 ITEMID_FUNCTOR 或图集帧不匹配: signed=%d unsigned=%d", auraID, u)
+	}
+
+	shopNPC, ok := npc.GetNPC(70051)
+	if !ok || shopNPC == nil || shopNPC.Category != npc.CategoryShop || shopNPC.Shop == nil {
+		t.Fatalf("金铃侍女 70051 应配置为商店 NPC: %+v", shopNPC)
+	}
+	if shopNPC.MapID != tw_map.ChanganMapID || shopNPC.X != 30 || shopNPC.Y != 50 {
+		t.Fatalf("金铃侍女坐标异常: map=%d x=%d y=%d", shopNPC.MapID, shopNPC.X, shopNPC.Y)
+	}
+	if len(shopNPC.Shop.Goods) != len(config.CultivationShopCatalog) {
+		t.Fatalf("金铃侍女商店商品数量异常: got=%d want=%d", len(shopNPC.Shop.Goods), len(config.CultivationShopCatalog))
+	}
+
+	sess, player, clientConn, serverConn := setupTestGameSession(t, app.SectShushan)
+	defer clientConn.Close()
+	defer serverConn.Close()
+	recv := startPipePacketCollector(clientConn)
+
+	player.MapID = tw_map.ChanganMapID
+	player.X = shopNPC.X
+	player.Y = shopNPC.Y
+	player.Wealth.SilverCoins = 150000
+	player.RecalculateStats()
+
+	if err := npc.DispatchClick(sess, 70051, 0); err != nil {
+		t.Fatalf("点击金铃侍女打开商店失败: %v", err)
+	}
+	openPkts := collectPacketsUntilIdle(recv, 80*time.Millisecond)
+	var openedForm7, gotShopList bool
+	shopProtoSet := make(map[int32]string)
+	for _, pkt := range openPkts {
+		if pkt.OpCode == protocol.OpCameraAnchor {
+			formID, _ := pkt.GetInt(5)
+			if formID == 7 {
+				openedForm7 = true
+			}
+		}
+		if pkt.OpCode == protocol.OpShopPacket {
+			nid, _ := pkt.GetInt(0)
+			cnt, _ := pkt.GetShort(4)
+			if nid == 70051 && cnt == int16(len(config.CultivationShopCatalog)) {
+				gotShopList = true
+				base := 5
+				for i := 0; i < int(cnt); i++ {
+					pid, _ := pkt.GetInt(base + i*7)
+					name, _ := pkt.GetString(base + i*7 + 2)
+					shopProtoSet[pid] = name
+				}
+			}
+		}
+	}
+	if !openedForm7 || !gotShopList || shopProtoSet[config.CultivationPillID] != "修为丹" || shopProtoSet[config.AuraStoneID] != "灵气石" {
+		t.Fatalf("金铃侍女商店下发异常: form7=%v list=%v goods=%v", openedForm7, gotShopList, shopProtoSet)
+	}
+
+	sess.Dispatch(protocol.NewPacket(protocol.OpItemDetail).AddByte(1).AddInt(config.CultivationPillID))
+	sess.Dispatch(protocol.NewPacket(protocol.OpItemDetail).AddByte(1).AddInt(config.AuraStoneID))
+	sess.Dispatch(protocol.NewPacket(protocol.OpItemDetail).AddByte(1).AddInt(config.LegacyCultivationPillID))
+	detailPkts := collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	var pillDetailCount, auraDetailCount int
+	for _, pkt := range detailPkts {
+		if pkt.OpCode == protocol.OpItemDetail {
+			pid, _ := pkt.GetInt(1)
+			desc, _ := pkt.GetString(2)
+			if pid == config.CultivationPillID && strings.Contains(desc, "增加修为 +100000") {
+				pillDetailCount++
+			}
+			if pid == config.AuraStoneID && strings.Contains(desc, "增加灵气 +10000") {
+				auraDetailCount++
+			}
+		}
+	}
+	if pillDetailCount != 2 || auraDetailCount != 1 {
+		t.Fatalf("修为丹或灵气石详情查询返回异常: pill=%d aura=%d", pillDetailCount, auraDetailCount)
+	}
+
+	if err := npc.DispatchPurchase(sess, 70051, config.CultivationPillID, 5); err != nil {
+		t.Fatalf("购买修为丹失败: %v", err)
+	}
+	if err := npc.DispatchPurchase(sess, 70051, config.AuraStoneID, 5); err != nil {
+		t.Fatalf("购买灵气石失败: %v", err)
+	}
+	if player.Wealth.SilverCoins != 75000 {
+		t.Fatalf("银两扣减异常: got=%d want=75000", player.Wealth.SilverCoins)
+	}
+
+	buyPkts := collectPacketsUntilIdle(recv, 80*time.Millisecond)
+	userRules := make(map[int32]int16)
+	monopolies := make(map[int32]int16)
+	reqPros := make(map[int32]int32)
+	for _, pkt := range buyPkts {
+		if pkt.OpCode == protocol.OpInventorySync && len(pkt.Elements) >= 17 {
+			pid, _ := pkt.GetInt(10)
+			mono, _ := pkt.GetShort(12)
+			rule, _ := pkt.GetShort(13)
+			reqPro, _ := pkt.GetInt(16)
+			monopolies[pid] = mono
+			userRules[pid] = rule
+			reqPros[pid] = reqPro
+		}
+	}
+	if userRules[config.CultivationPillID] != 1140 || userRules[config.AuraStoneID] != 1140 {
+		t.Fatalf("修为丹与灵气石 1008 使用规则应为 1140: got=%v", userRules)
+	}
+	if monopolies[config.CultivationPillID] != 0x80 || monopolies[config.AuraStoneID] != 0x80 {
+		t.Fatalf("修为丹与灵气石 1008 叠堆标记应为 0x80: got=%v", monopolies)
+	}
+	if reqPros[config.CultivationPillID] != 0 || reqPros[config.AuraStoneID] != 0 {
+		t.Fatalf("修为丹与灵气石 1008 reqPro 应为 0: got=%v", reqPros)
+	}
+
+	pillItem, _, okPill := player.FindBagItem(int64(config.CultivationPillID))
+	auraItem, _, okAura := player.FindBagItem(int64(config.AuraStoneID))
+	if !okPill || pillItem == nil || !okAura || auraItem == nil {
+		t.Fatalf("购买后的修为丹或灵气石未进入随身背包")
+	}
+
+	// 持有多个修为丹点击使用时应先弹出 Form 6 输入框（OpTaskDialog 2032），不能直接扣除道具
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(pillItem.InstanceID)))
+	dialogPkts := collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	if pillItem.Count != 5 || player.Wealth.Cultivation != 0 {
+		t.Fatalf("弹出数量输入框前不应提前扣减物品或增加修为: count=%d cult=%d", pillItem.Count, player.Wealth.Cultivation)
+	}
+	var taskPkts []*protocol.Packet
+	for _, pkt := range dialogPkts {
+		if pkt.OpCode == protocol.OpTaskDialog {
+			taskPkts = append(taskPkts, pkt)
+		}
+	}
+	if len(taskPkts) != 5 {
+		t.Fatalf("Form 6 批量使用弹窗下发 OpTaskDialog 包数量异常: got=%d want=5", len(taskPkts))
+	}
+	if act0, _ := taskPkts[0].GetInteger(5); act0 != 1 {
+		t.Fatalf("弹窗第 1 包应为文本提示 ucAction=1: got=%d", act0)
+	}
+	if usData1, _ := taskPkts[1].GetInteger(3); usData1 != 4 {
+		t.Fatalf("弹窗第 2 包应启用 4 位输入框 usData=4: got=%d", usData1)
+	}
+	if act1, _ := taskPkts[1].GetInteger(5); act1 != 3 {
+		t.Fatalf("弹窗第 2 包应为输入框指令 ucAction=3: got=%d", act1)
+	}
+	if task2, _ := taskPkts[2].GetInteger(4); task2 != 1 {
+		t.Fatalf("弹窗第 3 包选项索引应为 1: got=%d", task2)
+	}
+	if task3, _ := taskPkts[3].GetInteger(4); task3 != 2 {
+		t.Fatalf("弹窗第 4 包选项索引应为 2: got=%d", task3)
+	}
+	if act4, _ := taskPkts[4].GetInteger(5); act4 != 100 {
+		t.Fatalf("弹窗第 5 包应为结束指令 ucAction=100: got=%d", act4)
+	}
+
+	// 非法输入和超上限输入不得扣除物品，且需下发 2023 弹窗错误提示
+	sess.Dispatch(protocol.NewPacket(protocol.OpTaskDialog).
+		AddShort(0).AddShort(0).AddInt(0).AddShort(0).AddByte(1).AddByte(101).AddString("abc"))
+	invalidPkts := collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	if pillItem.Count != 5 || player.Wealth.Cultivation != 0 {
+		t.Fatalf("非法数量输入不应消耗物品或改变修为: count=%d cult=%d", pillItem.Count, player.Wealth.Cultivation)
+	}
+	if !hasFloatingNotice(invalidPkts, "有效使用数量") {
+		t.Fatalf("非法数量输入后未下发 2023 错误弹窗")
+	}
+
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(pillItem.InstanceID)))
+	_ = collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	sess.Dispatch(protocol.NewPacket(protocol.OpTaskDialog).
+		AddShort(0).AddShort(0).AddInt(0).AddShort(0).AddByte(1).AddByte(101).AddString("99"))
+	overPkts := collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	if pillItem.Count != 5 || player.Wealth.Cultivation != 0 {
+		t.Fatalf("超上限输入不应消耗物品或改变修为: count=%d cult=%d", pillItem.Count, player.Wealth.Cultivation)
+	}
+	if !hasFloatingNotice(overPkts, "超出持有上限") {
+		t.Fatalf("超上限输入后未下发 2023 错误弹窗")
+	}
+
+	// 重新触发并使用输入的 3 颗修为丹，修为增加 300000、剩余 2 颗并弹出获得修为提示
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(pillItem.InstanceID)))
+	_ = collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	sess.Dispatch(protocol.NewPacket(protocol.OpTaskDialog).
+		AddShort(0).AddShort(0).AddInt(0).AddShort(0).AddByte(1).AddByte(101).AddString("3"))
+	pillUsePkts := collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	if player.Wealth.Cultivation != 300000 || pillItem.Count != 2 {
+		t.Fatalf("批量使用 3 颗修为丹后数值或剩余数量异常: cultivation=%d count=%d", player.Wealth.Cultivation, pillItem.Count)
+	}
+	var gotPillStackSync, gotCultAttrText bool
+	for _, pkt := range pillUsePkts {
+		if pkt.OpCode == protocol.OpInventorySync && len(pkt.Elements) >= 14 {
+			id, _ := pkt.GetInt(1)
+			cnt, _ := pkt.GetShort(3)
+			if id == int32(pillItem.InstanceID) && cnt == 2 {
+				gotPillStackSync = true
+			}
+		}
+		if pkt.OpCode == protocol.OpUITextInjector && len(pkt.Elements) >= 10 {
+			if txt, ok := pkt.GetString(9); ok && strings.Contains(txt, "修为：300000") {
+				gotCultAttrText = true
+			}
+		}
+	}
+	gotPillFloating := hasFloatingNotice(pillUsePkts, "使用 3 个【修为丹】，获得 300000 修为")
+	if !gotPillStackSync || !gotCultAttrText || !gotPillFloating {
+		t.Fatalf("修为丹批量使用后同步异常: stackSync=%v cultAttr=%v floating=%v", gotPillStackSync, gotCultAttrText, gotPillFloating)
+	}
+
+	// 对灵气石（5 颗）点击使用后选择「全部使用」(idxTask=2)，一次性清空并弹窗提示获得 50000 灵气
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(auraItem.InstanceID)))
+	_ = collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	sess.Dispatch(protocol.NewPacket(protocol.OpTaskDialog).
+		AddShort(0).AddShort(0).AddInt(0).AddShort(0).AddByte(2).AddByte(101).AddString(""))
+	auraAllPkts := collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	if player.Wealth.Aura != 50000 {
+		t.Fatalf("全部使用 5 颗灵气石后灵气异常: got=%d want=50000", player.Wealth.Aura)
+	}
+	if _, _, stillHave := player.FindBagItem(int64(config.AuraStoneID)); stillHave {
+		t.Fatalf("灵气石全部用尽后应从背包移除")
+	}
+	var gotAuraRemoveAck bool
+	for _, pkt := range auraAllPkts {
+		if pkt.OpCode == protocol.OpInventoryAction {
+			sub, _ := pkt.GetShort(0)
+			id, _ := pkt.GetInt(1)
+			if sub == 3 && id == int32(auraItem.InstanceID) {
+				gotAuraRemoveAck = true
+			}
+		}
+	}
+	gotAuraFloating := hasFloatingNotice(auraAllPkts, "使用 5 个【灵气石】，获得 50000 灵气")
+	if !gotAuraRemoveAck || !gotAuraFloating {
+		t.Fatalf("灵气石全部使用后同步或弹窗异常: removeAck=%v floating=%v", gotAuraRemoveAck, gotAuraFloating)
+	}
+
+	// 清空剩余 2 颗后单买 1 颗：数量为 1 时不再弹出 Form 6，直接使用并弹窗提示获得修为
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(pillItem.InstanceID)))
+	_ = collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	sess.Dispatch(protocol.NewPacket(protocol.OpTaskDialog).
+		AddShort(0).AddShort(0).AddInt(0).AddShort(0).AddByte(2).AddByte(101).AddString(""))
+	_ = collectPacketsUntilIdle(recv, 60*time.Millisecond)
+
+	if err := npc.DispatchPurchase(sess, 70051, config.CultivationPillID, 1); err != nil {
+		t.Fatalf("单买 1 颗修为丹失败: %v", err)
+	}
+	_ = collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	singlePill, _, okSingle := player.FindBagItem(int64(config.CultivationPillID))
+	if !okSingle || singlePill == nil || singlePill.Count != 1 {
+		t.Fatalf("单买 1 颗修为丹状态异常: %+v", singlePill)
+	}
+	sess.Dispatch(protocol.NewPacket(protocol.OpInventoryAction).AddShort(4).AddInt(int32(singlePill.InstanceID)))
+	singlePkts := collectPacketsUntilIdle(recv, 60*time.Millisecond)
+	if player.Wealth.Cultivation != 600000 {
+		t.Fatalf("单颗修为丹直接使用后修为异常: got=%d want=600000", player.Wealth.Cultivation)
+	}
+	var gotUnexpectedDialog, gotSingleRemoveAck bool
+	for _, pkt := range singlePkts {
+		if pkt.OpCode == protocol.OpTaskDialog {
+			gotUnexpectedDialog = true
+		}
+		if pkt.OpCode == protocol.OpInventoryAction {
+			sub, _ := pkt.GetShort(0)
+			id, _ := pkt.GetInt(1)
+			if sub == 3 && id == int32(singlePill.InstanceID) {
+				gotSingleRemoveAck = true
+			}
+		}
+	}
+	gotSingleFloating := hasFloatingNotice(singlePkts, "使用 1 个【修为丹】，获得 100000 修为")
+	if gotUnexpectedDialog || !gotSingleRemoveAck || !gotSingleFloating {
+		t.Fatalf("单颗修为丹直接使用异常: dialog=%v removeAck=%v floating=%v", gotUnexpectedDialog, gotSingleRemoveAck, gotSingleFloating)
+	}
+
+	basicRows, otherRows := app.BuildAdvancedCurrencyRows(player)
+	var cultRowVal, auraRowVal int64
+	for _, row := range basicRows {
+		if row.Name == "修为" {
+			cultRowVal = row.Value
+		}
+	}
+	for _, row := range otherRows {
+		if row.Name == "灵气" {
+			auraRowVal = row.Value
+		}
+	}
+	if cultRowVal != 600000 || auraRowVal != 50000 {
+		t.Fatalf("人物货币面板修为或灵气展示值异常: cult=%d aura=%d", cultRowVal, auraRowVal)
+	}
+
+	// 旧存档遗留的 2001008728 编号在还原存档时应自动迁移为新的 ITEMID_FUNCTOR 编号
+	legacySlot := int16(15)
+	player.Bag.Slots[legacySlot] = &app.Item{
+		InstanceID: app.NextItemInstanceID(),
+		TemplateID: config.LegacyCultivationPillID,
+		Name:       "修为丹",
+		Type:       app.ItemTypeConsumable,
+		Slot:       app.EquipSlotNone,
+		Count:      2,
+		MaxStack:   99,
+	}
+
+	rec, err := player.ToRecord()
+	if err != nil {
+		t.Fatalf("序列化角色存档失败: %v", err)
+	}
+	restored, err := app.NewPlayerFromRecord(rec)
+	if err != nil {
+		t.Fatalf("还原角色存档失败: %v", err)
+	}
+	if restored.Wealth.Cultivation != 600000 || restored.Wealth.Aura != 50000 {
+		t.Fatalf("修为与灵气持久化还原异常: cult=%d aura=%d", restored.Wealth.Cultivation, restored.Wealth.Aura)
+	}
+	migratedItem, okMigrated := restored.Bag.Slots[legacySlot]
+	if !okMigrated || migratedItem == nil || migratedItem.TemplateID != config.CultivationPillID {
+		t.Fatalf("旧存档修为丹原型编号未归一化为新版 ID: %+v", migratedItem)
+	}
+}

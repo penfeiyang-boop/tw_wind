@@ -55,6 +55,7 @@ const (
 	OpAppearance        = 1603 // 角色装备外观、武器及羽翼图层下发
 	OpSceneResource     = 1617 // 场景通行边界与过场跳点查询协议
 	OpNPCData           = 2030 // 场景常驻 NPC 部署与外显装配
+	OpTaskDialog        = 2032 // 原生任务与批量输入弹窗交互协议（Form 6）
 	OpNPCInteract       = 2405 // NPC 交互点击与事件触发协议
 	OpNPCDialog         = 1176 // NPC 对话弹窗与确认提示协议
 	OpShopPacket        = 1033 // NPC 商店货单展示与购买协议
